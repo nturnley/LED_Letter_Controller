@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "vite/client",
+      "w3c-web-serial",
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "exclude": []
+}

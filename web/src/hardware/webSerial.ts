@@ -1,0 +1,280 @@
+import { BAUD_COMMANDS, tpm2Packet } from './tpm2';
+import type { LineWriter } from './commandQueue';
+
+export const DEFAULT_BAUD = 115200;
+
+export function serialSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'serial' in navigator;
+}
+
+/**
+ * Splits decoded text into lines. WLED does not always end its JSON replies with a newline,
+ * so a top-level JSON object is also emitted as soon as its closing brace arrives.
+ */
+export class JsonLineTransformer implements Transformer<string, string> {
+  private buf = '';
+  private depth = 0;
+  private inString = false;
+  private escaped = false;
+
+  transform(chunk: string, controller: TransformStreamDefaultController<string>): void {
+    for (const ch of chunk) {
+      if (ch === '\n' && this.depth === 0) {
+        const line = this.buf.replace(/\r$/, '');
+        if (line.trim()) controller.enqueue(line);
+        this.buf = '';
+        continue;
+      }
+      this.buf += ch;
+      if (this.inString) {
+        if (this.escaped) this.escaped = false;
+        else if (ch === '\\') this.escaped = true;
+        else if (ch === '"') this.inString = false;
+        continue;
+      }
+      if (ch === '"' && this.depth > 0) this.inString = true;
+      else if (ch === '{') this.depth++;
+      else if (ch === '}' && this.depth > 0) {
+        this.depth--;
+        if (this.depth === 0) {
+          const start = this.buf.indexOf('{');
+          const pre = this.buf.slice(0, start).trim();
+          if (pre) controller.enqueue(pre);
+          controller.enqueue(this.buf.slice(start));
+          this.buf = '';
+        }
+      }
+    }
+  }
+
+  flush(controller: TransformStreamDefaultController<string>): void {
+    if (this.buf.trim()) controller.enqueue(this.buf);
+  }
+}
+
+export interface WledInfo {
+  ver?: string;
+  name?: string;
+  leds?: { count?: number; maxseg?: number; seglc?: number[]; lc?: number; pwr?: number; maxpwr?: number };
+  arch?: string;
+  [k: string]: unknown;
+}
+
+export interface WledReply {
+  state?: Record<string, unknown>;
+  info?: WledInfo;
+}
+
+type LineListener = (line: string) => void;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Owns one SerialPort: open/close at a baud, line-based reads, line and binary writes. */
+export class WebSerialManager implements LineWriter {
+  port: SerialPort | null = null;
+  baud = DEFAULT_BAUD;
+  private reader: ReadableStreamDefaultReader<string> | null = null;
+  private pipeClosed: Promise<void> | null = null;
+  private listeners = new Set<LineListener>();
+  private encoder = new TextEncoder();
+  private writing: Promise<void> = Promise.resolve();
+
+  onLine(fn: LineListener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  get isOpen(): boolean {
+    return !!this.port?.readable;
+  }
+
+  async requestAndOpen(): Promise<void> {
+    if (!serialSupported()) throw new Error('Web Serial is not available in this browser');
+    const port = await navigator.serial.requestPort();
+    this.port = port;
+    await this.open(DEFAULT_BAUD);
+  }
+
+  async open(baud: number): Promise<void> {
+    if (!this.port) throw new Error('no port selected');
+    await this.port.open({ baudRate: baud, dataBits: 8, stopBits: 1, parity: 'none', bufferSize: 65536 });
+    // Keep EN/IO0 released so opening the port does not reset or bootload the ESP32.
+    try {
+      await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } catch {
+      /* some adapters do not support control signals */
+    }
+    this.baud = baud;
+    this.startReading();
+  }
+
+  private startReading(): void {
+    const port = this.port!;
+    const decoder = new TextDecoderStream();
+    this.pipeClosed = port.readable!.pipeTo(decoder.writable as WritableStream<Uint8Array>).catch(() => undefined);
+    this.reader = decoder.readable.pipeThrough(new TransformStream(new JsonLineTransformer())).getReader();
+    const reader = this.reader;
+    void (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value !== undefined) for (const fn of this.listeners) fn(value);
+        }
+      } catch {
+        /* port closed or device unplugged */
+      }
+    })();
+  }
+
+  async close(): Promise<void> {
+    if (!this.port) return;
+    await this.writing.catch(() => undefined);
+    try {
+      await this.reader?.cancel();
+    } catch {
+      /* already closed */
+    }
+    await this.pipeClosed;
+    this.reader = null;
+    this.pipeClosed = null;
+    try {
+      await this.port.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
+  async forget(): Promise<void> {
+    await this.close();
+    this.port = null;
+  }
+
+  private async write(bytes: Uint8Array): Promise<void> {
+    const job = this.writing.then(async () => {
+      const writable = this.port?.writable;
+      if (!writable) throw new Error('serial port is not open');
+      const writer = writable.getWriter();
+      try {
+        await writer.ready;
+        await writer.write(bytes);
+        await writer.ready; // drained into the OS buffer
+      } finally {
+        writer.releaseLock();
+      }
+    });
+    this.writing = job.catch(() => undefined);
+    return job;
+  }
+
+  writeLine(line: string): Promise<void> {
+    return this.write(this.encoder.encode(line));
+  }
+
+  writeBytes(bytes: Uint8Array): Promise<void> {
+    return this.write(bytes);
+  }
+
+  /** Send a JSON line and wait for the next JSON object reply. */
+  async requestJson(line: string, timeoutMs = 2500): Promise<WledReply> {
+    let off = () => {};
+    const reply = new Promise<WledReply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off();
+        reject(new Error('controller did not answer (is WLED running at 115200 baud?)'));
+      }, timeoutMs);
+      off = this.onLine((l) => {
+        if (!l.startsWith('{')) return;
+        try {
+          const obj = JSON.parse(l) as WledReply;
+          if (obj.info || obj.state) {
+            clearTimeout(timer);
+            off();
+            resolve(obj);
+          }
+        } catch {
+          /* partial or non-JSON output */
+        }
+      });
+    });
+    await this.writeLine(line);
+    return reply;
+  }
+
+  /** Ask WLED for state + info, retrying while it boots. */
+  async fetchStateInfo(attempts = 3): Promise<WledReply> {
+    let last: unknown;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        return await this.requestJson('{"v":true}\n');
+      } catch (e) {
+        last = e;
+        await sleep(400);
+      }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
+  }
+
+  /** Switch WLED and this port to another baud using WLED's single-byte command. */
+  async switchBaud(target: number): Promise<void> {
+    if (target === this.baud) return;
+    const cmd = BAUD_COMMANDS[target];
+    if (cmd === undefined) throw new Error(`WLED has no runtime command for ${target} baud`);
+    await this.writeBytes(Uint8Array.of(cmd));
+    await sleep(80);
+    await this.close();
+    await this.open(target);
+    await sleep(50);
+  }
+}
+
+/** Streams frames as tpm2 packets at a fixed rate, dropping a frame if the port is busy. */
+export class Tpm2Streamer {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private busy = false;
+  private packet: Uint8Array | null = null;
+  framesSent = 0;
+  framesDropped = 0;
+
+  constructor(
+    private serial: WebSerialManager,
+    private getFrame: () => Uint8Array,
+    private onError: (e: unknown) => void,
+  ) {}
+
+  get running(): boolean {
+    return this.timer !== null;
+  }
+
+  start(fps: number): void {
+    this.stop();
+    this.timer = setInterval(() => {
+      if (this.busy) {
+        this.framesDropped++;
+        return;
+      }
+      const frame = this.getFrame();
+      this.packet = tpm2Packet(frame, this.packet ?? undefined);
+      this.busy = true;
+      this.serial
+        .writeBytes(this.packet)
+        .then(() => this.framesSent++)
+        .catch((e) => {
+          this.stop();
+          this.onError(e);
+        })
+        .finally(() => {
+          this.busy = false;
+        });
+    }, 1000 / fps);
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  async drain(): Promise<void> {
+    while (this.busy) await sleep(5);
+  }
+}
