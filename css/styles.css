@@ -12,3 +12,9 @@ body {
   max-width: 48rem;
   padding: 1rem;
 }
+
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+}
