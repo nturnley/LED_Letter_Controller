@@ -2,12 +2,15 @@ import { create } from 'zustand';
 import { engine } from '../sim/engine';
 import { runQueue, type QueueItem } from './commandQueue';
 import { streamBaud } from './tpm2';
-import { DEFAULT_BAUD, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo } from './webSerial';
+import { tpm2Packet } from './tpm2';
+import { DEFAULT_BAUD, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
 
 export const serial = new WebSerialManager();
 
 let streamer: Tpm2Streamer | null = null;
 let pushAbort: AbortController | null = null;
+let streamFps = 30;
+let streamGetFrame: (() => Uint8Array) | null = null;
 
 interface HardwareState {
   connected: boolean;
@@ -19,7 +22,8 @@ interface HardwareState {
   log: string[];
   progress: { done: number; total: number; label: string } | null;
   streaming: boolean;
-  streamStats: { sent: number; dropped: number };
+  streamStats: { sent: number; dropped: number; bytes: number; avgMs: number; maxMs: number; fps: number };
+  readbacks: { at: number; info: WledInfo | null; state: Record<string, unknown> | null }[];
   flashSettleMs: number;
 
   connect(): Promise<void>;
@@ -28,7 +32,12 @@ interface HardwareState {
   push(items: QueueItem[]): Promise<boolean>;
   cancelPush(): void;
   sendLine(line: string): Promise<void>;
-  startStream(leds: number, fps: number): Promise<void>;
+  startStream(leds: number, fps: number, getFrame?: () => Uint8Array): Promise<void>;
+  /** Send one JSON line and return the reply, pausing the tpm2 stream around it if needed. */
+  request(line: string): Promise<WledReply>;
+  readback(): Promise<void>;
+  /** Write a one-off tpm2 frame (e.g. all black over the whole strip). */
+  sendFrame(rgb: Uint8Array): Promise<void>;
   stopStream(): Promise<void>;
   setFlashSettle(ms: number): void;
 }
@@ -63,7 +72,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
     log: [],
     progress: null,
     streaming: false,
-    streamStats: { sent: 0, dropped: 0 },
+    streamStats: { sent: 0, dropped: 0, bytes: 0, avgMs: 0, maxMs: 0, fps: 0 },
+    readbacks: [],
     flashSettleMs: 110,
 
     async connect() {
@@ -133,7 +143,40 @@ export const useHardware = create<HardwareState>()((set, get) => {
       log(`> ${line.trim().slice(0, 160)}`);
     },
 
-    async startStream(leds, fps) {
+    async request(line) {
+      const resume = !!streamer?.running;
+      if (resume) {
+        streamer!.stop();
+        await streamer!.drain();
+      }
+      try {
+        log(`> ${line.trim().slice(0, 160)}`);
+        return await serial.requestJson(line.endsWith('\n') ? line : `${line}\n`, 3000);
+      } finally {
+        if (resume && streamer) streamer.start(streamFps);
+      }
+    },
+
+    async readback() {
+      set({ error: null });
+      try {
+        const reply = await get().request('{"v":true}');
+        set((s) => ({
+          info: reply.info ?? s.info,
+          state: reply.state ?? s.state,
+          readbacks: [...s.readbacks.slice(-19), { at: Date.now(), info: reply.info ?? null, state: reply.state ?? null }],
+        }));
+      } catch (e) {
+        set({ error: errText(e) });
+        log(`! ${errText(e)}`);
+      }
+    },
+
+    async sendFrame(rgb) {
+      await serial.writeBytes(tpm2Packet(rgb));
+    },
+
+    async startStream(leds, fps, getFrame) {
       if (get().streaming) return;
       set({ busy: true, error: null });
       try {
@@ -143,9 +186,11 @@ export const useHardware = create<HardwareState>()((set, get) => {
           await serial.switchBaud(baud);
         }
         set({ baud: serial.baud });
+        streamFps = fps;
+        streamGetFrame = getFrame ?? null;
         streamer = new Tpm2Streamer(
           serial,
-          () => engine.frame,
+          () => (streamGetFrame ? streamGetFrame() : engine.frame),
           (e) => {
             set({ streaming: false, error: errText(e) });
             log(`! stream stopped: ${errText(e)}`);
@@ -154,9 +199,24 @@ export const useHardware = create<HardwareState>()((set, get) => {
         streamer.start(fps);
         set({ streaming: true });
         log(`Streaming tpm2 at ${fps} fps, ${leds} LEDs`);
+        let lastSent = 0;
+        let lastAt = performance.now();
         const tick = setInterval(() => {
           if (!streamer?.running) return clearInterval(tick);
-          set({ streamStats: { sent: streamer.framesSent, dropped: streamer.framesDropped } });
+          const now = performance.now();
+          const rate = ((streamer.framesSent - lastSent) * 1000) / Math.max(now - lastAt, 1);
+          lastSent = streamer.framesSent;
+          lastAt = now;
+          set({
+            streamStats: {
+              sent: streamer.framesSent,
+              dropped: streamer.framesDropped,
+              bytes: streamer.bytesSent,
+              avgMs: streamer.avgWriteMs,
+              maxMs: streamer.maxWriteMs,
+              fps: rate,
+            },
+          });
         }, 500);
       } catch (e) {
         set({ error: errText(e) });

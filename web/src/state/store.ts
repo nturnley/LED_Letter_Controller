@@ -64,7 +64,7 @@ export function newProject(): SignProject {
   };
 }
 
-export type Panel = 'sign' | 'wiring' | 'studio' | 'hardware';
+export type Panel = 'sign' | 'wiring' | 'studio' | 'hardware' | 'test';
 
 interface StudioState {
   manifest: LettersManifest | null;

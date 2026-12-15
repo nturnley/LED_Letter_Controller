@@ -58,7 +58,15 @@ export interface WledInfo {
   ip?: string;
   mac?: string;
   wifi?: { bssid?: string; rssi?: number; signal?: number; channel?: number };
-  leds?: { count?: number; maxseg?: number; seglc?: number[]; lc?: number; pwr?: number; maxpwr?: number };
+  leds?: { count?: number; maxseg?: number; seglc?: number[]; lc?: number; pwr?: number; maxpwr?: number; fps?: number; rgbw?: boolean };
+  freeheap?: number;
+  uptime?: number;
+  live?: boolean;
+  lm?: string;
+  lip?: string;
+  brand?: string;
+  product?: string;
+  cn?: string;
   arch?: string;
   [k: string]: unknown;
 }
@@ -257,6 +265,11 @@ export class Tpm2Streamer {
   private packet: Uint8Array | null = null;
   framesSent = 0;
   framesDropped = 0;
+  bytesSent = 0;
+  /** Time each write took to reach the OS buffer; a slow link shows up here first. */
+  avgWriteMs = 0;
+  maxWriteMs = 0;
+  startedAt = 0;
 
   constructor(
     private serial: WebSerialManager,
@@ -270,6 +283,7 @@ export class Tpm2Streamer {
 
   start(fps: number): void {
     this.stop();
+    this.startedAt = performance.now();
     this.timer = setInterval(() => {
       if (this.busy) {
         this.framesDropped++;
@@ -278,9 +292,17 @@ export class Tpm2Streamer {
       const frame = this.getFrame();
       this.packet = tpm2Packet(frame, this.packet ?? undefined);
       this.busy = true;
+      const began = performance.now();
+      const bytes = this.packet.length;
       this.serial
         .writeBytes(this.packet)
-        .then(() => this.framesSent++)
+        .then(() => {
+          const ms = performance.now() - began;
+          this.framesSent++;
+          this.bytesSent += bytes;
+          this.avgWriteMs = this.framesSent === 1 ? ms : this.avgWriteMs * 0.9 + ms * 0.1;
+          this.maxWriteMs = Math.max(this.maxWriteMs, ms);
+        })
         .catch((e) => {
           this.stop();
           this.onError(e);

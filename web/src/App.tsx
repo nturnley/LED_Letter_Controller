@@ -1,4 +1,4 @@
-import { Cable, Clapperboard, Focus, Type, Usb } from 'lucide-react';
+import { Cable, Clapperboard, FlaskConical, Focus, Type, Usb } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { serialSupported } from './hardware/webSerial';
 import { engine } from './sim/engine';
@@ -13,6 +13,7 @@ import { CustomLetterImporter } from './ui/CustomLetterImporter';
 import { HardwarePanel } from './ui/HardwarePanel';
 import { HardwareSetupModal } from './ui/HardwareSetupModal';
 import { SignPanel } from './ui/SignPanel';
+import { TestPanel } from './ui/TestPanel';
 import { WiringPanel } from './ui/WiringPanel';
 
 const TABS: { id: Panel; label: string; icon: typeof Type }[] = [
@@ -20,6 +21,7 @@ const TABS: { id: Panel; label: string; icon: typeof Type }[] = [
   { id: 'wiring', label: 'Wiring', icon: Cable },
   { id: 'studio', label: 'Studio', icon: Clapperboard },
   { id: 'hardware', label: 'Hardware', icon: Usb },
+  { id: 'test', label: 'Test', icon: FlaskConical },
 ];
 
 function useManifest() {
@@ -111,6 +113,7 @@ export default function App() {
             {panel === 'wiring' && <WiringPanel model={model} />}
             {panel === 'studio' && <StudioPanel model={model} />}
             {panel === 'hardware' && <HardwarePanel model={model} />}
+            {panel === 'test' && <TestPanel model={model} />}
           </div>
         </aside>
         <main className="relative flex min-w-0 flex-1 flex-col">

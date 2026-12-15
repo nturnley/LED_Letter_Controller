@@ -16,7 +16,7 @@ interface PlaybackStep {
   transitionMs: number;
 }
 
-export type EngineMode = 'show' | 'step' | 'wiring' | 'off';
+export type EngineMode = 'show' | 'step' | 'wiring' | 'test' | 'off';
 
 /**
  * Software WLED: renders the choreography into one shared RGB frame buffer. The 3D view
@@ -36,6 +36,8 @@ export class PreviewEngine {
   private pausedAt = 0;
   /** Letter whose pixels the wiring test highlights. */
   highlightLetter: string | null = null;
+  /** Fills the (pre-cleared) frame while mode is 'test'. */
+  testFill: ((frame: Uint8Array, now: number) => void) | null = null;
   /** Called (outside React's render) when the playing step changes. */
   onStepChange: ((index: number) => void) | null = null;
   private lastReportedStep = -1;
@@ -130,6 +132,11 @@ export class PreviewEngine {
     if (!this.map) return this.frame;
     if (this.mode === 'off') {
       this.frame.fill(0);
+      return this.frame;
+    }
+    if (this.mode === 'test') {
+      this.frame.fill(0);
+      this.testFill?.(this.frame, now);
       return this.frame;
     }
     if (this.mode === 'wiring') {
