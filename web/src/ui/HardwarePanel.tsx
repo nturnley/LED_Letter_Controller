@@ -6,6 +6,7 @@ import { streamBaud, streamBudget } from '../hardware/tpm2';
 import { serialSupported } from '../hardware/webSerial';
 import { exportProjectFile, importProjectFile, useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
+import { DriverHelp } from './DriverHelp';
 import { WifiPanel } from './WifiPanel';
 import { Button, downloadBlob, downloadJson, Field, NumberInput, Section, Toggle } from './controls';
 
@@ -62,6 +63,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
             <Wrench size={13} /> Hardware setup
           </Button>
         </div>
+        {!hw.connected && <DriverHelp />}
         {hw.connected && (
           <div className="rounded bg-zinc-900 p-2 text-[11px] leading-relaxed text-zinc-300">
             <div>
