@@ -40,7 +40,7 @@ function errText(e: unknown): string {
 export const useHardware = create<HardwareState>()((set, get) => {
   const log = (line: string) => set((s) => ({ log: [...s.log.slice(-199), line] }));
   serial.onLine((l) => {
-    if (!l.startsWith('{')) log(`< ${l.slice(0, 200)}`);
+    if (!l.startsWith('{') && !l.includes('IMPROV')) log(`< ${l.slice(0, 200)}`);
   });
   if (serialSupported()) {
     navigator.serial.addEventListener('disconnect', (e) => {

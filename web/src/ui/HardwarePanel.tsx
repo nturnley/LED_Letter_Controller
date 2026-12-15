@@ -6,6 +6,7 @@ import { streamBaud, streamBudget } from '../hardware/tpm2';
 import { serialSupported } from '../hardware/webSerial';
 import { exportProjectFile, importProjectFile, useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
+import { WifiPanel } from './WifiPanel';
 import { Button, downloadBlob, downloadJson, Field, NumberInput, Section, Toggle } from './controls';
 
 export function HardwarePanel({ model }: { model: SignModel }) {
@@ -81,6 +82,8 @@ export function HardwarePanel({ model }: { model: SignModel }) {
         )}
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
       </Section>
+
+      <WifiPanel />
 
       <Section title="Push show to controller">
         <p className="text-[11px] text-zinc-500">

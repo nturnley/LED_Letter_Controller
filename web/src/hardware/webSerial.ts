@@ -55,6 +55,9 @@ export class JsonLineTransformer implements Transformer<string, string> {
 export interface WledInfo {
   ver?: string;
   name?: string;
+  ip?: string;
+  mac?: string;
+  wifi?: { bssid?: string; rssi?: number; signal?: number; channel?: number };
   leds?: { count?: number; maxseg?: number; seglc?: number[]; lc?: number; pwr?: number; maxpwr?: number };
   arch?: string;
   [k: string]: unknown;
@@ -73,15 +76,22 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export class WebSerialManager implements LineWriter {
   port: SerialPort | null = null;
   baud = DEFAULT_BAUD;
-  private reader: ReadableStreamDefaultReader<string> | null = null;
-  private pipeClosed: Promise<void> | null = null;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private readLoop: Promise<void> | null = null;
   private listeners = new Set<LineListener>();
+  private byteListeners = new Set<(bytes: Uint8Array) => void>();
   private encoder = new TextEncoder();
   private writing: Promise<void> = Promise.resolve();
 
   onLine(fn: LineListener): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** Raw bytes as they arrive, for binary protocols such as Improv. */
+  onBytes(fn: (bytes: Uint8Array) => void): () => void {
+    this.byteListeners.add(fn);
+    return () => this.byteListeners.delete(fn);
   }
 
   get isOpen(): boolean {
@@ -109,20 +119,32 @@ export class WebSerialManager implements LineWriter {
   }
 
   private startReading(): void {
-    const port = this.port!;
-    const decoder = new TextDecoderStream();
-    this.pipeClosed = port.readable!.pipeTo(decoder.writable as WritableStream<Uint8Array>).catch(() => undefined);
-    this.reader = decoder.readable.pipeThrough(new TransformStream(new JsonLineTransformer())).getReader();
-    const reader = this.reader;
-    void (async () => {
+    const reader = this.port!.readable!.getReader();
+    this.reader = reader;
+    const decoder = new TextDecoder();
+    const lines = new JsonLineTransformer();
+    const sink = {
+      enqueue: (line: string) => {
+        for (const fn of this.listeners) fn(line);
+      },
+    } as TransformStreamDefaultController<string>;
+    this.readLoop = (async () => {
       try {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
-          if (value !== undefined) for (const fn of this.listeners) fn(value);
+          if (!value) continue;
+          for (const fn of this.byteListeners) fn(value);
+          lines.transform(decoder.decode(value, { stream: true }), sink);
         }
       } catch {
         /* port closed or device unplugged */
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          /* already released */
+        }
       }
     })();
   }
@@ -135,9 +157,9 @@ export class WebSerialManager implements LineWriter {
     } catch {
       /* already closed */
     }
-    await this.pipeClosed;
+    await this.readLoop;
     this.reader = null;
-    this.pipeClosed = null;
+    this.readLoop = null;
     try {
       await this.port.close();
     } catch {
