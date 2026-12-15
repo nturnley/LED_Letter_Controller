@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { serial, useHardware } from '../hardware/useHardware';
 import { streamBudget } from '../hardware/tpm2';
 import { engine } from '../sim/engine';
+import { renderSegment } from '../sim/effects';
 import {
   buildReport,
   DEFAULT_PARAMS,
@@ -17,10 +18,17 @@ import {
   type Verdict,
 } from '../sim/letterTest';
 import { useStudio } from '../state/store';
+import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
 import { Button, ColorInput, downloadBlob, Field, NumberInput, Section, Select, Slider, Toggle } from './controls';
 
 const MM_PER_IN = 25.4;
+const ALL_STEPS = '__all';
+
+/** The show step's state for one letter, exactly as the engine and the compiler pick it. */
+function stepStateFor(step: ChoreoStep, letterId: string) {
+  return step.spatial?.state ?? step.letters[letterId] ?? step.fallback;
+}
 
 function Row({ k, v, warn }: { k: string; v: string | number | undefined; warn?: boolean }) {
   return (
@@ -37,6 +45,7 @@ const fmtUptime = (s?: number) => (s === undefined ? undefined : `${Math.floor(s
 export function TestPanel({ model }: { model: SignModel }) {
   const hw = useHardware();
   const overrides = useStudio((s) => s.project.overrides);
+  const steps = useStudio((s) => s.project.choreo.steps);
   const letters = model.layout.letters;
   const [letterId, setLetterId] = useState(letters[0]?.id ?? '');
   const letter = letters.find((l) => l.id === letterId) ?? letters[0];
@@ -45,7 +54,8 @@ export function TestPanel({ model }: { model: SignModel }) {
   const ov = letter ? overrides[letter.id] : undefined;
   const channel = letter ? model.map.channels.find((c) => c.letterIds.includes(letter.id)) : undefined;
 
-  const [pattern, setPattern] = useState<PatternId>('walk');
+  const [pattern, setPattern] = useState<PatternId | 'step'>('walk');
+  const [stepSel, setStepSel] = useState<string>('');
   const [params, setParams] = useState<PatternParams>(DEFAULT_PARAMS);
   const [fps, setFps] = useState(20);
   const [blankRest, setBlankRest] = useState(true);
@@ -80,9 +90,13 @@ export function TestPanel({ model }: { model: SignModel }) {
   const hop = useMemo(() => hopStats(ctx.xs, ctx.ys, n), [ctx, n]);
 
   // The engine and streamer read the latest settings through a ref so they never re-subscribe.
-  const live = useRef({ pattern, params, ctx, range, t0: performance.now() });
-  live.current = { ...live.current, pattern, params, ctx, range };
+  const chosenStep = stepSel || steps.find((x) => /candy/i.test(x.name))?.id || steps[0]?.id || '';
+  const live = useRef({ pattern, params, ctx, range, t0: performance.now(), steps, chosenStep, letterId });
+  live.current = { ...live.current, pattern, params, ctx, range, steps, chosenStep, letterId };
+  const indices = useMemo(() => Int32Array.from({ length: n }, (_, i) => i), [n]);
   const scratch = useRef(new Uint8Array(0));
+  const indicesRef = useRef(new Int32Array(0));
+  indicesRef.current = indices;
   const sliceFrame = () => {
     const r = live.current.range;
     return r ? engine.frame.subarray(r.start * 3, r.stop * 3) : new Uint8Array(0);
@@ -102,7 +116,20 @@ export function TestPanel({ model }: { model: SignModel }) {
       const L = live.current;
       if (!L.range || L.ctx.n === 0) return;
       if (scratch.current.length < L.ctx.n * 3) scratch.current = new Uint8Array(L.ctx.n * 3);
-      renderPattern(scratch.current, L.ctx, L.pattern, L.params, (now - L.t0) / 1000);
+      if (L.pattern === 'step') {
+        const ms = now - L.t0;
+        let step = L.steps.find((x) => x.id === L.chosenStep);
+        if (L.chosenStep === ALL_STEPS && L.steps.length) {
+          const total = L.steps.reduce((a, x) => a + Math.max(100, x.durationS * 1000), 0);
+          let at = ms % total;
+          step = L.steps.find((x) => (at -= Math.max(100, x.durationS * 1000)) < 0) ?? L.steps[0];
+        }
+        scratch.current.fill(0, 0, L.ctx.n * 3);
+        if (step) {
+          renderSegment(scratch.current, indicesRef.current, stepStateFor(step, L.letterId), now, step.bri);
+          for (let i = 0; i < L.ctx.n * 3; i++) scratch.current[i] = Math.round(scratch.current[i]! * L.params.master);
+        }
+      } else renderPattern(scratch.current, L.ctx, L.pattern, L.params, (now - L.t0) / 1000);
       frame.set(scratch.current.subarray(0, L.ctx.n * 3), L.range.start * 3);
     };
     const meter = setInterval(() => {
@@ -226,7 +253,19 @@ export function TestPanel({ model }: { model: SignModel }) {
 
   if (!letter) return <p className="p-3 text-xs text-zinc-500">Load the sign first (Sign tab).</p>;
 
-  const info = PATTERNS.find((x) => x.id === pattern)!;
+  const stepObj = steps.find((x) => x.id === chosenStep);
+  const stepState = stepObj ? stepStateFor(stepObj, letter.id) : undefined;
+  const info =
+    pattern === 'step'
+      ? {
+          id: 'step' as const,
+          label: 'Show step',
+          expect:
+            chosenStep === ALL_STEPS
+              ? 'Plays every step of your show in order on this one letter, using each step’s own duration. The same effect engine as the 3D preview, streamed to the real LEDs.'
+              : `Runs “${stepObj?.name ?? '?'}” on this letter only, exactly as the preview shows it${stepState ? ` (WLED effect ${stepState.fx}, speed ${stepState.sx}, intensity ${stepState.ix})` : ''}. The effect runs along this letter’s wire order.`,
+        }
+      : PATTERNS.find((x) => x.id === pattern)!;
   const focus = pattern === 'inspect' ? k : pattern === 'firstN' ? Math.min(Math.max(params.count, 1), n) - 1 : null;
   const sending = hw.streaming;
 
@@ -295,6 +334,22 @@ export function TestPanel({ model }: { model: SignModel }) {
             </Button>
           ))}
         </div>
+        <Button variant={pattern === 'step' ? 'primary' : 'default'} onClick={() => setPattern('step')} disabled={!steps.length}>
+          Show step (from the Studio)
+        </Button>
+        {pattern === 'step' && (
+          <Field label="Step">
+            <Select
+              width="w-44"
+              value={chosenStep}
+              onChange={(v) => {
+                setStepSel(v);
+                live.current.t0 = performance.now();
+              }}
+              options={[...steps.map((x) => ({ value: x.id, label: `${x.name} (${x.durationS}s)` })), { value: ALL_STEPS, label: 'All steps in order' }]}
+            />
+          </Field>
+        )}
         <p className="rounded bg-zinc-900 p-2 text-[11px] leading-snug text-zinc-300">
           <b>What you should see:</b> {info.expect}
         </p>
