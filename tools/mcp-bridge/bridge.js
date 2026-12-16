@@ -152,6 +152,7 @@ async function deviceOp(params, call) {
     }
   }
   if (action === 'set_boot') return setBootPreset(ip, Number(params.ps));
+  if (action === 'push_presets') return pushPresets(ip, params.presets, params.boot);
   if (action === 'files') {
     return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
   }
@@ -178,9 +179,44 @@ export async function setBootPreset(ip, ps, fetchFn = fetch) {
   writeFileSync(join(BACKUP_DIR, 'boot', `cfg-${Date.now()}.json`), JSON.stringify(before), { mode: 0o600 });
   const r = await fetchFn(`${base}/json/cfg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ def: { ps, on: true } }), signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`cfg write failed: HTTP ${r.status}`);
-  const after = await getJson('json/cfg');
+  // WLED applies a config write a moment after replying, so poll for it.
+  let after = await getJson('json/cfg');
+  for (let i = 0; i < 12 && after.def?.ps !== ps; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    after = await getJson('json/cfg');
+  }
   if (after.def?.ps !== ps) throw new Error(`controller reports boot preset ${after.def?.ps}, expected ${ps}`);
   return { bootPreset: ps, was: before.def?.ps ?? 0, presetName: presets[String(ps)].n ?? null, verified: true };
+}
+
+/** Upload the whole presets.json to the controller in one verified file write (far more reliable than line-by-line over USB). */
+export async function pushPresets(ip, presets, boot, fetchFn = fetch) {
+  if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
+  if (!presets || typeof presets !== 'object' || Array.isArray(presets)) throw new Error('presets must be an object keyed by preset id');
+  const ids = Object.keys(presets).filter((k) => k !== '0');
+  if (!ids.length || ids.length > 250 || ids.some((k) => !/^\d{1,3}$/.test(k) || Number(k) < 1 || Number(k) > 250)) throw new Error('presets must have ids 1 to 250');
+  const base = `http://${ip}`;
+  const body = JSON.stringify(presets);
+  if (body.length > 250000) throw new Error('presets.json is too large for the controller');
+  // Keep the previous one next to the other backups.
+  try {
+    const old = await (await fetchFn(`${base}/presets.json`, { signal: AbortSignal.timeout(8000) })).text();
+    mkdirSync(join(BACKUP_DIR, 'presets'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(BACKUP_DIR, 'presets', `presets-${Date.now()}.json`), old, { mode: 0o600 });
+  } catch { /* nothing to back up */ }
+  const form = new FormData();
+  form.append('data', new Blob([body], { type: 'application/json' }), '/presets.json');
+  const up = await fetchFn(`${base}/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(20000) });
+  if (!up.ok) throw new Error(`upload failed: HTTP ${up.status}`);
+  const back = await (await fetchFn(`${base}/presets.json`, { signal: AbortSignal.timeout(8000) })).json();
+  const missing = ids.filter((k) => !back[k]);
+  if (missing.length) throw new Error(`stored, but these presets are missing on read-back: ${missing.join(', ')}`);
+  const out = { stored: ids.length, missing: [], verified: true };
+  if (boot) {
+    await fetchFn(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ps: Number(boot) }), signal: AbortSignal.timeout(8000) });
+    out.boot = await setBootPreset(ip, Number(boot), fetchFn);
+  }
+  return out;
 }
 
 // --------------------------------------------------------------------------------------- daemon
@@ -210,19 +246,20 @@ async function serve() {
       res.end(JSON.stringify(body));
     };
     // The one thing a page may ask directly: set the boot preset. Only from an allowlisted origin, only on a LAN address.
-    if (req.url === '/app/boot-preset') {
+    if (req.url === '/app/boot-preset' || req.url === '/app/push-presets') {
       const origin = req.headers.origin ?? '';
       if (!ORIGINS.has(origin)) return send(403, { error: 'origin not allowed' });
       const cors = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-allow-private-network': 'true', vary: 'origin' };
       if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
       if (req.method !== 'POST') { res.writeHead(405, cors); return res.end(); }
       let raw = '';
-      req.on('data', (c) => { raw += c; if (raw.length > 2000) req.destroy(); });
+      const big = req.url === '/app/push-presets';
+      req.on('data', (c) => { raw += c; if (raw.length > (big ? 300000 : 2000)) req.destroy(); });
       req.on('end', async () => {
         let out;
         try {
           const b = JSON.parse(raw);
-          out = { code: 200, body: { result: await setBootPreset(String(b.ip), Number(b.ps)) } };
+          out = { code: 200, body: { result: big ? await pushPresets(String(b.ip), b.presets, b.boot) : await setBootPreset(String(b.ip), Number(b.ps)) } };
         } catch (e) {
           out = { code: 200, body: { error: e instanceof Error ? e.message : String(e) } };
         }

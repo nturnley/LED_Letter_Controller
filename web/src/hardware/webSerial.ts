@@ -233,8 +233,18 @@ export class WebSerialManager implements LineWriter {
     return job;
   }
 
-  writeLine(line: string): Promise<void> {
-    return this.write(this.encoder.encode(line));
+  /**
+   * Long JSON lines are sent in small pieces. WLED's serial buffer is only 256 bytes and it stops reading while it
+   * writes flash, so a big line sent in one go loses bytes and the rest is then read as stray commands.
+   */
+  async writeLine(line: string): Promise<void> {
+    const bytes = this.encoder.encode(line);
+    const CHUNK = 96;
+    if (bytes.length <= 160) return this.write(bytes);
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      await this.write(bytes.subarray(i, i + CHUNK));
+      await sleep(Math.ceil((CHUNK * 10 * 1000) / this.baud) + 6);
+    }
   }
 
   writeBytes(bytes: Uint8Array): Promise<void> {

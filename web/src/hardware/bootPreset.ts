@@ -42,3 +42,33 @@ export async function setBootPreset(ip: string, ps: number, fetchFn: typeof fetc
     };
   }
 }
+
+export interface PresetUpload {
+  ok: boolean;
+  /** false when the local bridge could not be reached at all (so the caller can fall back to USB). */
+  reachedBridge: boolean;
+  message: string;
+  boot?: BootResult;
+}
+
+/** Upload presets.json as one verified file write through the local bridge, then set the boot preset. */
+export async function uploadPresets(ip: string, presets: Record<string, unknown>, boot: number, fetchFn: typeof fetch = fetch): Promise<PresetUpload> {
+  if (!isPrivateIp(ip)) return { ok: false, reachedBridge: false, message: 'No Wi-Fi address known yet.' };
+  let j: { result?: { stored: number; verified: boolean; boot?: { bootPreset: number; verified: boolean } }; error?: string };
+  try {
+    const r = await fetchFn(`http://127.0.0.1:${bridgePort()}/app/push-presets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ip, presets, boot }), signal: AbortSignal.timeout(40000) });
+    j = await r.json();
+  } catch {
+    return { ok: false, reachedBridge: false, message: 'The local bridge is not running.' };
+  }
+  if (j.result?.verified) {
+    const b = j.result.boot;
+    return {
+      ok: !!b?.verified,
+      reachedBridge: true,
+      message: `${j.result.stored} presets stored and read back from the controller.`,
+      boot: b?.verified ? { ok: true, via: 'bridge', message: `Boot preset ${b.bootPreset} saved on the controller and read back.` } : { ok: false, via: 'bridge', message: 'Presets stored, but the boot preset could not be confirmed.' },
+    };
+  }
+  return { ok: false, reachedBridge: true, message: j.error ?? 'The bridge could not store the presets.' };
+}

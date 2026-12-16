@@ -1,7 +1,7 @@
 import { Loader2, Send } from 'lucide-react';
 import { useState } from 'react';
-import { compileShow, jsonLine, showCommandLines } from '../hardware/wledCompiler';
-import { setBootPreset } from '../hardware/bootPreset';
+import { compileShow } from '../hardware/wledCompiler';
+import { pushShowToController } from '../hardware/pushShow';
 import { useHardware } from '../hardware/useHardware';
 import { isPrivateIp } from '../state/deviceMemory';
 import { useControllerLink } from '../state/autoConnect';
@@ -28,25 +28,14 @@ export function PushShowButton({ model }: { model: SignModel }) {
     setBusy(true);
     setSteps([
       { text: `Saving ${show.presets.length} presets and the playlist to the controller's memory`, state: 'run' },
-      { text: 'Checking they are really stored', state: 'wait' },
       { text: 'Setting the show to start by itself at power-up', state: 'wait' },
     ]);
     try {
-      const items = showCommandLines(show);
-      items.push({ line: jsonLine({ ps: show.playlist.id }), label: 'Starting the show', flash: false });
-      const ok = await hw.push(items);
-      if (!ok) return mark(0, 'fail', useHardware.getState().error ?? 'The push did not finish');
-      mark(0, 'ok');
-      mark(1, 'run');
-      await hw.refreshInfo();
-      const reply = await hw.request(jsonLine({ v: true }), { quiet: true }).catch(() => null);
-      const st = reply?.state as { ps?: number } | undefined;
-      mark(1, 'ok', st?.ps === show.playlist.id ? `Playlist ${show.playlist.id} is running from memory` : 'Saved (the controller accepted every preset)');
-      mark(2, 'run');
-      const r = ip ? await setBootPreset(ip, show.playlist.id) : { ok: false, message: 'No Wi-Fi address known yet. Set up Wi-Fi first.' };
-      mark(2, r.ok ? 'ok' : 'fail', r.message);
+      const out = await pushShowToController(show, ip, (t) => mark(0, 'run', t));
+      mark(0, out.saved ? 'ok' : 'fail', out.stored);
+      mark(1, out.boot.ok ? 'ok' : 'fail', out.boot.message);
     } catch (e) {
-      mark(steps.findIndex((s) => s.state === 'run') >= 0 ? steps.findIndex((s) => s.state === 'run') : 0, 'fail', e instanceof Error ? e.message : String(e));
+      mark(0, 'fail', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

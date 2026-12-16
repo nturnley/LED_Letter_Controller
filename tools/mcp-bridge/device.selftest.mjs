@@ -13,7 +13,7 @@ let failures = 0;
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`); if (!ok) failures++; };
 
 // --- fake WLED
-const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: { ins: [{ ssid: 'x' }] } })], ['/presets.json', '{"0":{}}']]);
+const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: { ins: [{ ssid: 'x' }] } })], ['/presets.json', JSON.stringify({ 0: {}, 5: { n: 'Main_Show', playlist: {} } })]]);
 let corrupt = false;
 let cfgDef = { ps: 0, on: true };
 let rejectCfg = false;
@@ -29,7 +29,6 @@ const wled = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ def: cfgDef, nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
-  if (url.pathname === '/presets.json') return res.end(JSON.stringify({ 0: {}, 5: { n: 'Main_Show', playlist: {} } }));
   if (url.pathname === '/json/info') {
     if (!comesBack && Date.now() - bootAt < 1e9 && globalThis.__rebooted) { res.statusCode = 503; return res.end('down'); }
     return res.end(JSON.stringify({ uptime: Math.floor((Date.now() - bootAt) / 1000), wifi: { bssid: 'AA' } }));
@@ -139,6 +138,19 @@ try {
   check('any other website is refused', pr.code === 403);
   pr = await page('http://localhost:5173', JSON.stringify({ ip: '8.8.8.8', ps: 5 }));
   check('a page cannot aim it at a public address', /LAN IP/.test(JSON.parse(pr.body).error ?? ''), pr.body);
+  const show = { 0: {}, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(i + 1), { n: `Step_${i + 1}` }])), 100: { n: 'Main_Show', playlist: {} } };
+  r = await call('device', { action: 'push_presets', presets: show, boot: 100 });
+  check('push_presets uploads all 13 presets and verifies by read-back', r.result?.verified === true && r.result.stored === 13 && Object.keys(JSON.parse(files.get('/presets.json'))).length === 14, r.error ?? JSON.stringify(r.result));
+  check('push_presets then sets and confirms the boot preset', r.result?.boot?.verified === true && cfgDef.ps === 100, JSON.stringify(r.result?.boot));
+  check('the previous presets.json was backed up first', readdirSync(join(home, '.led-letter-backups', 'presets')).length >= 1);
+  r = await call('device', { action: 'push_presets', presets: { 0: {}, 999: { n: 'x' } } });
+  check('push_presets refuses out-of-range ids', /1 to 250/.test(r.error ?? ''), r.error ?? '');
+  r = await call('device', { action: 'push_presets', presets: [1, 2] });
+  check('push_presets refuses a non-object', /keyed by preset id/.test(r.error ?? ''), r.error ?? '');
+  corrupt = true;
+  r = await call('device', { action: 'push_presets', presets: show });
+  check('push_presets detects a corrupted upload', !!r.error, r.error ?? '');
+  corrupt = false;
   r = await call('device', { action: 'backup', ip: '8.8.8.8' });
   check('a public IP is refused', /LAN IP/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'wipe' });
