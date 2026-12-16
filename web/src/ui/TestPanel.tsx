@@ -6,17 +6,16 @@ import { engine } from '../sim/engine';
 import { renderSegment } from '../sim/effects';
 import {
   buildReport,
-  DEFAULT_PARAMS,
   deduceColorOrder,
   estimateAmps,
   PATTERNS,
   rampLevel,
   renderPattern,
-  type PatternId,
   type PatternParams,
   type Verdict,
 } from '../sim/letterTest';
 import { useStudio } from '../state/store';
+import { testActions, useTestField, useTestStore } from '../remote/testStore';
 import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
 import type { PlacedLetter } from '../sign/layout';
@@ -47,7 +46,7 @@ export function TestPanel({ model }: { model: SignModel }) {
   const overrides = useStudio((s) => s.project.overrides);
   const steps = useStudio((s) => s.project.choreo.steps);
   const letters = model.layout.letters;
-  const [picked, setPicked] = useState<string[]>(() => letters.slice(0, 1).map((l) => l.id));
+  const [picked, setPicked] = useTestField('picked');
   // The picked letters as one string, in the order they are wired (global pixel order).
   const segs = useMemo(() => {
     const list = picked
@@ -73,12 +72,12 @@ export function TestPanel({ model }: { model: SignModel }) {
     return { seg, within: k - seg.offset };
   };
 
-  const [pattern, setPattern] = useState<PatternId | 'step'>('walk');
-  const [stepSel, setStepSel] = useState<string>('');
-  const [params, setParams] = useState<PatternParams>(DEFAULT_PARAMS);
-  const [fps, setFps] = useState(20);
-  const [blankRest, setBlankRest] = useState(true);
-  const [verdicts, setVerdicts] = useState<Record<number, Verdict>>({});
+  const [pattern, setPattern] = useTestField('pattern');
+  const [stepSel, setStepSel] = useTestField('stepSel');
+  const [params, setParams] = useTestField('params');
+  const [fps, setFps] = useTestField('fps');
+  const [blankRest, setBlankRest] = useTestField('blankRest');
+  const [verdicts, setVerdicts] = useTestField('verdicts');
   const [probeSeen, setProbeSeen] = useState<[string, string, string]>(['', '', '']);
   const [autoRead, setAutoRead] = useState(false);
   const [amps, setAmps] = useState({ now: 0, peak: 0 });
@@ -87,7 +86,7 @@ export function TestPanel({ model }: { model: SignModel }) {
   const [rawReply, setRawReply] = useState('');
   const [note, setNote] = useState<string | null>(null);
 
-  const p = (patch: Partial<PatternParams>) => setParams((cur) => ({ ...cur, ...patch }));
+  const p = (patch: Partial<PatternParams>) => setParams((cur: PatternParams) => ({ ...cur, ...patch }));
 
   // Hole positions in chain order (letter-local millimetres).
   const ctx = useMemo(() => {
@@ -173,10 +172,14 @@ export function TestPanel({ model }: { model: SignModel }) {
       const L = live.current;
       const a = estimateAmps(sliceFrame(), L.ctx.n);
       setAmps((cur) => ({ now: a, peak: Math.max(cur.peak, a) }));
+      const snap = useTestStore.getState().snapshot;
+      useTestStore.setState({ snapshot: { ...snap, n: L.ctx.n, label: L.segs.map((x) => x.letter.char).join(''), ampsNow: a, ampsPeak: Math.max(snap.ampsPeak, a), mounted: true } });
       setRampStep(rampLevel((performance.now() - L.t0) / 1000));
     }, 400);
     return () => {
       clearInterval(meter);
+      testActions.current = null;
+      useTestStore.setState((st) => ({ snapshot: { ...st.snapshot, mounted: false } }));
       engine.testFill = null;
       if (useHardware.getState().streaming) void useHardware.getState().stopStream();
       engine.play(performance.now(), 0);
@@ -212,6 +215,8 @@ export function TestPanel({ model }: { model: SignModel }) {
     }
     await hw.startStream(n, Math.min(fps, usable), sliceFrame, { escalate: false });
   };
+
+  testActions.current = { start: () => startSend(), stop: () => hw.stopStream(), wled: (k) => wledSide(k) };
 
   const wledSide = async (kind: 'white' | 'rainbow' | 'off') => {
     setNote(null);

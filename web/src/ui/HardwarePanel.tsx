@@ -6,6 +6,7 @@ import { streamBaud, streamBudget } from '../hardware/tpm2';
 import { serialSupported } from '../hardware/webSerial';
 import { exportProjectFile, importProjectFile, useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
+import { useRemote } from '../remote/link';
 import { DriverHelp } from './DriverHelp';
 import { WifiPanel } from './WifiPanel';
 import { Button, downloadBlob, downloadJson, Field, NumberInput, Section, Toggle } from './controls';
@@ -19,6 +20,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
   const [fps, setFps] = useState(30);
   const fileRef = useRef<HTMLInputElement>(null);
   const supported = serialSupported();
+  const remote = useRemote();
   const show = useMemo(
     () => compileShow(project.choreo, model.map, model.profile, hw.info?.leds?.maxseg),
     [project.choreo, model.map, model.profile, hw.info?.leds?.maxseg],
@@ -83,6 +85,19 @@ export function HardwarePanel({ model }: { model: SignModel }) {
           </div>
         )}
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
+      </Section>
+
+      <Section title="Let Claude control this app">
+        <Toggle label="Allow Claude to drive this page" checked={remote.enabled} onChange={remote.setEnabled} />
+        <p className="text-[11px] text-zinc-500">
+          Connects this page to a bridge running on this computer (127.0.0.1) so Claude can run tests, read the serial log and controller readings. It can reopen the USB port you already allowed. It never sees or
+          sends Wi-Fi passwords.
+        </p>
+        {remote.enabled && (
+          <p className={`text-[11px] ${remote.status === 'connected' ? 'text-emerald-300' : 'text-zinc-400'}`}>
+            {remote.status === 'connected' ? `Connected · ${remote.calls} commands handled` : remote.detail || 'Waiting for the bridge…'}
+          </p>
+        )}
       </Section>
 
       <WifiPanel />

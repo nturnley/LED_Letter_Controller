@@ -1,6 +1,7 @@
 import { Cable, Clapperboard, FlaskConical, Focus, Type, Usb } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { serialSupported } from './hardware/webSerial';
+import { useRemoteLink } from './remote/link';
 import { engine } from './sim/engine';
 import { useStudio, type Panel } from './state/store';
 import { useSignModel } from './state/useSignModel';
@@ -40,6 +41,7 @@ function useManifest() {
 export default function App() {
   useManifest();
   const model = useSignModel();
+  useRemoteLink(model);
   const panel = useStudio((s) => s.panel);
   const setPanel = useStudio((s) => s.setPanel);
   const manifestError = useStudio((s) => s.manifestError);

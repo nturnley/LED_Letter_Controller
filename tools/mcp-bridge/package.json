@@ -1,0 +1,13 @@
+{
+  "name": "led-letter-studio-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local bridge that lets Claude (MCP) drive the LED Letter Studio web app",
+  "scripts": { "serve": "node bridge.js serve", "mcp": "node bridge.js mcp" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ws": "^8.18.0",
+    "zod": "^3.25.0"
+  }
+}

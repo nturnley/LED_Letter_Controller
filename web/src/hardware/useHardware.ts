@@ -27,6 +27,8 @@ interface HardwareState {
   flashSettleMs: number;
 
   connect(): Promise<void>;
+  /** Reopen the already-granted port without a click (used by the remote link). */
+  reconnect(): Promise<void>;
   disconnect(): Promise<void>;
   refreshInfo(): Promise<void>;
   push(items: QueueItem[]): Promise<boolean>;
@@ -55,6 +57,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
   serial.onLine((l) => {
     if (!l.startsWith('{') && !l.includes('IMPROV')) log(`< ${l.slice(0, 200)}`);
   });
+  serial.onEnd = (why) => log(`! serial read ended: ${why}`);
   if (serialSupported()) {
     navigator.serial.addEventListener('disconnect', (e) => {
       if ((e.target as SerialPort | null) !== serial.port || !get().connected) return;
@@ -89,6 +92,22 @@ export const useHardware = create<HardwareState>()((set, get) => {
         await get().refreshInfo();
       } catch (e) {
         if ((e as DOMException)?.name !== 'NotFoundError') set({ error: errText(e) });
+      } finally {
+        set({ busy: false });
+      }
+    },
+
+    async reconnect() {
+      if (get().connected && serial.isOpen) return;
+      set({ busy: true, error: null });
+      try {
+        await serial.openGranted();
+        set({ connected: true, baud: serial.baud });
+        log(`Port reopened at ${serial.baud} baud`);
+        await get().refreshInfo();
+      } catch (e) {
+        set({ error: errText(e) });
+        throw e;
       } finally {
         set({ busy: false });
       }

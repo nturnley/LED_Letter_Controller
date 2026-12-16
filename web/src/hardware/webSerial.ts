@@ -88,6 +88,9 @@ export class WebSerialManager implements LineWriter {
   private readLoop: Promise<void> | null = null;
   private listeners = new Set<LineListener>();
   private byteListeners = new Set<(bytes: Uint8Array) => void>();
+  private closing = false;
+  /** Called when the read side ends without close() being asked for (unplugged, reset, error). */
+  onEnd: ((why: string) => void) | null = null;
   private encoder = new TextEncoder();
   private writing: Promise<void> = Promise.resolve();
 
@@ -113,8 +116,21 @@ export class WebSerialManager implements LineWriter {
     await this.open(DEFAULT_BAUD);
   }
 
+  /** Reopen a port the browser already granted earlier; needs no click. */
+  async openGranted(): Promise<void> {
+    if (!serialSupported()) throw new Error('Web Serial is not available in this browser');
+    if (this.isOpen) return;
+    if (!this.port) {
+      const ports = await navigator.serial.getPorts();
+      if (!ports.length) throw new Error('No serial port has been granted to this page yet. Press Connect once in the app.');
+      this.port = ports[0]!;
+    }
+    await this.open(DEFAULT_BAUD);
+  }
+
   async open(baud: number): Promise<void> {
     if (!this.port) throw new Error('no port selected');
+    this.closing = false;
     await this.port.open({ baudRate: baud, dataBits: 8, stopBits: 1, parity: 'none', bufferSize: 65536 });
     // Keep EN/IO0 released so opening the port does not reset or bootload the ESP32.
     try {
@@ -137,6 +153,7 @@ export class WebSerialManager implements LineWriter {
       },
     } as TransformStreamDefaultController<string>;
     this.readLoop = (async () => {
+      let why = 'the port stream ended';
       try {
         for (;;) {
           const { value, done } = await reader.read();
@@ -145,20 +162,22 @@ export class WebSerialManager implements LineWriter {
           for (const fn of this.byteListeners) fn(value);
           lines.transform(decoder.decode(value, { stream: true }), sink);
         }
-      } catch {
-        /* port closed or device unplugged */
+      } catch (e) {
+        why = e instanceof Error ? e.message : String(e);
       } finally {
         try {
           reader.releaseLock();
         } catch {
           /* already released */
         }
+        if (!this.closing) this.onEnd?.(why);
       }
     })();
   }
 
   async close(): Promise<void> {
     if (!this.port) return;
+    this.closing = true;
     await this.writing.catch(() => undefined);
     try {
       await this.reader?.cancel();
