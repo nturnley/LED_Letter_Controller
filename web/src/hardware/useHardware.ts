@@ -32,7 +32,11 @@ interface HardwareState {
   push(items: QueueItem[]): Promise<boolean>;
   cancelPush(): void;
   sendLine(line: string): Promise<void>;
-  startStream(leds: number, fps: number, getFrame?: () => Uint8Array): Promise<void>;
+  /**
+   * `escalate: false` keeps the current baud. Switching baud means reopening the port, and on boards
+   * whose USB chip drives EN/IO0 that resets the ESP32 back to 115200, which kills the stream.
+   */
+  startStream(leds: number, fps: number, getFrame?: () => Uint8Array, opts?: { escalate?: boolean }): Promise<void>;
   /** Send one JSON line and return the reply, pausing the tpm2 stream around it if needed. */
   request(line: string): Promise<WledReply>;
   readback(): Promise<void>;
@@ -176,11 +180,11 @@ export const useHardware = create<HardwareState>()((set, get) => {
       await serial.writeBytes(tpm2Packet(rgb));
     },
 
-    async startStream(leds, fps, getFrame) {
+    async startStream(leds, fps, getFrame, opts) {
       if (get().streaming) return;
       set({ busy: true, error: null });
       try {
-        const baud = streamBaud(leds);
+        const baud = opts?.escalate === false ? serial.baud : streamBaud(leds);
         if (baud !== serial.baud) {
           log(`Switching WLED to ${baud} baud`);
           await serial.switchBaud(baud);

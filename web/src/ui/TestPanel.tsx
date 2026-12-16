@@ -204,7 +204,13 @@ export function TestPanel({ model }: { model: SignModel }) {
         setNote(`Could not blank the strip: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    await hw.startStream(n, fps, sliceFrame);
+    // Stay at the current baud: reopening the port to change it resets many ESP32 boards.
+    const usable = Math.max(1, Math.floor(maxFps * 0.9));
+    if (fps > usable) {
+      setFps(usable);
+      setNote(`${fps} fps does not fit through ${serial.baud} baud with ${n} LEDs, so the rate was lowered to ${usable} fps.`);
+    }
+    await hw.startStream(n, Math.min(fps, usable), sliceFrame, { escalate: false });
   };
 
   const wledSide = async (kind: 'white' | 'rainbow' | 'off') => {
