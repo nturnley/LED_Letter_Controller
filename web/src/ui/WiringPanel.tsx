@@ -1,4 +1,5 @@
 import { PushShowButton } from '../studio/PushShowButton';
+import { RewireSection } from './RewireSection';
 import { GripVertical, Shuffle } from 'lucide-react';
 import { useState } from 'react';
 import { COLOR_ORDERS } from '../hardware/profiles';
@@ -36,6 +37,8 @@ export function WiringPanel({ model }: { model: SignModel }) {
 
   return (
     <div>
+      <RewireSection model={model} />
+
       <Section title="Controller">
         <Field label="Profile">
           <Select

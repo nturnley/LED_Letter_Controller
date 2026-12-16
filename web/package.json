@@ -8,7 +8,9 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:all": "node ../tools/e2e/run-all.cjs",
+    "test:e2e": "node ../tools/e2e/run-all.cjs --only=app-state,patterns-remap,wifi-link,tabs,diary"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

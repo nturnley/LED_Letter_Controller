@@ -70,7 +70,7 @@ export function RemapPanel({ letter, override }: { letter: PlacedLetter; overrid
     if (first === last) return setMsg('First and last must be different LEDs.');
     try {
       const o = suggestOrder({ pos, first, last });
-      save({ order: o, entryIndex: first, reversed: false }, `Order built: ${o.length} LEDs from hole ${first + 1} to hole ${last + 1}. Run Walk to check it.`);
+      save({ order: o, entryIndex: first, reversed: false }, `Order built: ${o.length} LEDs from hole ${first + 1} to hole ${last + 1}. Check it with Walk on the Test tab, or press Save.`);
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
   };
 

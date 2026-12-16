@@ -288,6 +288,13 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     const hops = hopLengths(order, pos);
     return { id, letter: letter.char, holes: total, order, longestHopMm: Math.round(Math.max(0, ...hops)) };
   },
+  async select_letter(p) {
+    const id = p.letter == null ? null : String(p.letter);
+    const found = id === null ? null : modelRef?.layout.letters.find((l) => l.id === id || l.char === id);
+    if (id !== null && !found) throw new Error(`no letter ${id}`);
+    useStudio.getState().selectLetter(found?.id ?? null);
+    return { selected: found?.id ?? null };
+  },
   async project_get() {
     return useStudio.getState().project;
   },
@@ -320,6 +327,12 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
 let socket: WebSocket | null = null;
 let stopMirror: (() => void) | null = null;
 
+/** How long a replaced tab waits before taking the link back (tests shorten it). */
+function replaceWaitMs(): number {
+  const v = typeof localStorage !== 'undefined' ? Number(localStorage.getItem('led-letter-studio:replace-wait')) : 0;
+  return Number.isFinite(v) && v >= 1000 && v <= 60000 ? v : 15000;
+}
+
 /** Set when the bridge gave the link to a newer tab; cleared when this tab is shown again. */
 let replaced = false;
 let replacedAt = 0;
@@ -335,7 +348,7 @@ if (typeof document !== 'undefined') {
 function connect(): void {
   const { enabled } = useRemote.getState();
   // A tab that was replaced waits, then takes the link back only while it is visible (so a closed or hidden tab never steals it).
-  if (replaced && (document.hidden || Date.now() - replacedAt < 15000)) return;
+  if (replaced && (document.hidden || Date.now() - replacedAt < replaceWaitMs())) return;
   if (!enabled || socket) return;
   replaced = false;
   useRemote.setState({ status: 'connecting', detail: 'Looking for the bridge…' });

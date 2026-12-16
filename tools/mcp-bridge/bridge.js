@@ -37,6 +37,8 @@ function loadToken() {
   return readFileSync(TOKEN_FILE, 'utf8').trim();
 }
 
+/** http://ip, except in tests where the fake address 10.9.9.9 is redirected to a fake controller on loopback. */
+const baseFor = (ip) => `http://${process.env.LED_BRIDGE_TEST_LOOPBACK === '1' && process.env.LED_BRIDGE_TEST_HTTP && ip === '10.9.9.9' ? process.env.LED_BRIDGE_TEST_HTTP : ip}`;
 const isPrivate = (ip) =>
   typeof ip === 'string' && (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || (process.env.LED_BRIDGE_TEST_LOOPBACK === '1' && /^127\.0\.0\.1(:\d+)?$/.test(ip)));
 
@@ -49,7 +51,7 @@ async function controllerHttp(params, call) {
   }
   if (!isPrivate(ip)) throw new Error('need the controller\'s LAN IP (pass ip, or connect the app so it can report it)');
   const action = params.action ?? 'info';
-  const base = `http://${ip}`;
+  const base = baseFor(ip);
   if (action === 'info') return (await fetch(`${base}/json/info`, { signal: AbortSignal.timeout(5000) })).json();
   if (action === 'state') return (await fetch(`${base}/json/state`, { signal: AbortSignal.timeout(5000) })).json();
   if (action === 'reboot') {
@@ -69,7 +71,7 @@ async function deviceOp(params, call) {
   // Prefer what the controller reports over USB; fall back to the address the browser remembered in its cookie.
   const ip = isPrivate(st?.controller?.ip) ? st.controller.ip : st?.savedController?.ip;
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP (pass ip, or connect the app so it can report it)");
-  const base = `http://${ip}`;
+  const base = baseFor(ip);
   const get = async (file) => {
     const r = await fetch(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
@@ -166,7 +168,7 @@ async function deviceOp(params, call) {
 export async function setBootPreset(ip, ps, fetchFn = fetch) {
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
   if (!Number.isInteger(ps) || ps < 1 || ps > 250) throw new Error('preset id must be a whole number from 1 to 250');
-  const base = `http://${ip}`;
+  const base = baseFor(ip);
   const getJson = async (file) => {
     const r = await fetchFn(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
@@ -197,7 +199,7 @@ export async function setBootPreset(ip, ps, fetchFn = fetch) {
 export async function applyWiring(ip, w, fetchFn = fetch) {
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
   if (!w || typeof w !== 'object') throw new Error('wiring must be an object');
-  const base = `http://${ip}`;
+  const base = baseFor(ip);
   const out = { outputs: 'unchanged', ledmap: null, project: null, files: null };
   const getJson = async (file) => {
     const r = await fetchFn(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
@@ -282,7 +284,7 @@ export async function pushPresets(ip, presets, boot, fetchFn = fetch, wiring) {
   if (!presets || typeof presets !== 'object' || Array.isArray(presets)) throw new Error('presets must be an object keyed by preset id');
   const ids = Object.keys(presets).filter((k) => k !== '0');
   if (!ids.length || ids.length > 250 || ids.some((k) => !/^\d{1,3}$/.test(k) || Number(k) < 1 || Number(k) > 250)) throw new Error('presets must have ids 1 to 250');
-  const base = `http://${ip}`;
+  const base = baseFor(ip);
   const wired = wiring ? await applyWiring(ip, wiring, fetchFn) : undefined;
   const body = JSON.stringify(presets);
   if (body.length > 250000) throw new Error('presets.json is too large for the controller');

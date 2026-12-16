@@ -18,7 +18,6 @@ import {
 import { useStudio } from '../state/store';
 import { testActions, useTestField, useTestStore } from '../remote/testStore';
 import { CUSTOM_PREFIX, findSpec, renderCustom, useCustomPatterns } from '../sim/customPatterns';
-import { RemapPanel } from './RemapPanel';
 import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
 import type { PlacedLetter } from '../sign/layout';
@@ -425,12 +424,6 @@ export function TestPanel({ model }: { model: SignModel }) {
         {note && <p className="rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300">{note}</p>}
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
       </Section>
-
-      {segs.length === 1 && (
-        <Section title="Re-map this letter's wiring">
-          <RemapPanel letter={segs[0]!.letter} override={segs[0]!.ov} />
-        </Section>
-      )}
 
       <Section title="Pattern">
         <div className="grid grid-cols-2 gap-1">
