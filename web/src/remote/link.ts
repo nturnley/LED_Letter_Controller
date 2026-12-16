@@ -5,13 +5,23 @@ import { serial, useHardware } from '../hardware/useHardware';
 import { useStudio, type Panel } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
 import { testActions, useTestStore } from './testStore';
-import type { PatternParams } from '../sim/letterTest';
+import { PATTERNS, type PatternParams } from '../sim/letterTest';
+import { CUSTOM_PREFIX, definePattern, removePattern, useCustomPatterns } from '../sim/customPatterns';
+import type { CustomPatternSpec } from '../sim/expr';
+import { clearErrors, useErrors } from '../state/errors';
+import { resolveOrder } from '../sign/layout';
+import { hopLengths, suggestOrder } from '../sign/remap';
+import type { LetterOverride, Vec3 } from '../types';
 
 /**
  * Lets Claude drive this page through a local bridge (tools/mcp-bridge). Off by default; the user
  * switches it on. Deliberately has no command that reads or sends Wi-Fi credentials.
  */
-const URL = 'ws://127.0.0.1:8765';
+/** Port can be overridden (tests use their own bridge so they never steal the real tab). Loopback only. */
+function bridgeUrl(): string {
+  const port = typeof localStorage !== 'undefined' ? Number(localStorage.getItem('led-letter-studio:bridge-port')) : 0;
+  return `ws://127.0.0.1:${Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 8765}`;
+}
 const KEY = 'led-letter-studio:remote';
 
 interface RemoteState {
@@ -73,6 +83,8 @@ function stateSnapshot() {
       estimatedAmps: { now: Number(t.snapshot.ampsNow.toFixed(2)), peak: Number(t.snapshot.ampsPeak.toFixed(2)) },
       checked: Object.keys(t.verdicts).length,
     },
+    customPatterns: useCustomPatterns.getState().specs.map((x) => x.id),
+    errors: useErrors.getState().list.slice(-5).map((e) => `${e.at.slice(11, 19)} ${e.where}: ${e.message}`),
     log: hw.log.slice(-40),
   };
 }
@@ -131,7 +143,15 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     const store = useTestStore;
     const patch: Partial<ReturnType<typeof store.getState>> = {};
     if (Array.isArray(p.letters)) patch.picked = resolveLetters(p.letters.map(String));
-    if (typeof p.pattern === 'string') patch.pattern = p.pattern as never;
+    if (typeof p.pattern === 'string') {
+      const id = p.pattern;
+      const ok = id === 'step' || PATTERNS.some((x) => x.id === id) || (id.startsWith(CUSTOM_PREFIX) && useCustomPatterns.getState().specs.some((x) => CUSTOM_PREFIX + x.id === id));
+      if (!ok) {
+        const have = [...PATTERNS.map((x) => x.id), 'step', ...useCustomPatterns.getState().specs.map((x) => CUSTOM_PREFIX + x.id)];
+        throw new Error(`Unknown pattern "${id}". Have: ${have.join(', ')}`);
+      }
+      patch.pattern = id as never;
+    }
     if (typeof p.fps === 'number') patch.fps = p.fps;
     if (typeof p.step === 'string') {
       const steps = useStudio.getState().project.choreo.steps;
@@ -151,6 +171,86 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     }
     await sleep(700);
     return stateSnapshot();
+  },
+  async pattern_define(p) {
+    const r = definePattern(p.spec as CustomPatternSpec);
+    if (!r.ok) throw new Error(r.error);
+    if (p.select !== false) useTestStore.setState({ pattern: `${CUSTOM_PREFIX}${r.id}` as never });
+    return { ...r, patterns: useCustomPatterns.getState().specs.map((x) => x.id) };
+  },
+  async pattern_remove(p) {
+    const id = String(p.id);
+    const removed = removePattern(id);
+    if (useTestStore.getState().pattern === `${CUSTOM_PREFIX}${id}`) useTestStore.setState({ pattern: 'walk' });
+    return { removed };
+  },
+  async pattern_list() {
+    return useCustomPatterns.getState().specs;
+  },
+  async get_errors() {
+    return useErrors.getState().list;
+  },
+  async clear_errors() {
+    clearErrors();
+    return { ok: true };
+  },
+  async remap_set(p) {
+    const letters = modelRef?.layout.letters ?? [];
+    const id = resolveLetters([String(p.letter)])[0]!;
+    const letter = letters.find((l) => l.id === id)!;
+    const st = useStudio.getState();
+    const cur = st.project.overrides[id];
+    const patch: Partial<LetterOverride> = {};
+    if (p.reset) {
+      st.resetOverride(id);
+      return { id, reset: true };
+    }
+    if (Array.isArray(p.extras)) {
+      const extras = (p.extras as number[][]).map((e) => [Number(e[0]), Number(e[1]), Number(e[2] ?? letter.def.leds[0]?.position[2] ?? 0)] as Vec3);
+      if (extras.some((e) => e.some((v) => !Number.isFinite(v)))) throw new Error('extras must be [x, y] or [x, y, z] numbers in mm');
+      patch.extras = extras.slice(0, 20);
+    }
+    const baseCount = letter.def.leds.length - (cur?.extras?.length ?? 0);
+    const total = baseCount + (patch.extras ?? cur?.extras ?? []).length;
+    const posOf = (i: number): [number, number] => {
+      const extra = i >= baseCount ? (patch.extras ?? cur?.extras ?? [])[i - baseCount] : undefined;
+      const q = cur?.ledPositions?.[i] ?? extra ?? letter.def.leds[i]?.position ?? [0, 0, 0];
+      return [q[0], q[1]];
+    };
+    const pos = Array.from({ length: total }, (_, i) => posOf(i));
+    if (Array.isArray(p.order)) {
+      const o = (p.order as unknown[]).map(Number);
+      patch.order = o;
+    } else if (p.first !== undefined && p.last !== undefined) {
+      const f = Number(p.first) - 1; // holes are 1-based for people
+      const l = Number(p.last) - 1;
+      patch.order = suggestOrder({ pos, first: f, last: l });
+    } else if (p.reverse) {
+      patch.order = [...resolveOrder(total, { ...cur, ...patch })].reverse();
+    } else if (patch.extras) {
+      patch.order = [...resolveOrder(baseCount, cur?.order?.length === baseCount ? cur : undefined), ...Array.from({ length: patch.extras.length }, (_, k) => baseCount + k)];
+    }
+    if (patch.order) {
+      const seen = new Set(patch.order);
+      if (patch.order.length !== total || seen.size !== total || patch.order.some((v) => !Number.isInteger(v) || v < 0 || v >= total)) {
+        throw new Error(`order must list every hole 0..${total - 1} exactly once (letter has ${total})`);
+      }
+      patch.entryIndex = patch.order[0]!;
+      patch.reversed = false;
+    }
+    st.setOverride(id, patch);
+    const order = patch.order ?? resolveOrder(total, { ...cur, ...patch });
+    const hops = hopLengths(order, pos);
+    return { id, letter: letter.char, holes: total, order, longestHopMm: Math.round(Math.max(0, ...hops)) };
+  },
+  async project_get() {
+    return useStudio.getState().project;
+  },
+  async project_set(p) {
+    const proj = p.project as { format?: string; version?: number } | undefined;
+    if (!proj || proj.format !== 'wledsign' || proj.version !== 1) throw new Error('Not a .wledsign.json project (version 1)');
+    useStudio.getState().loadProject(p.project as never);
+    return { ok: true };
   },
   async test_stop() {
     await useHardware.getState().stopStream();
@@ -180,7 +280,7 @@ function connect(): void {
   useRemote.setState({ status: 'connecting', detail: 'Looking for the bridge…' });
   let ws: WebSocket;
   try {
-    ws = new WebSocket(URL);
+    ws = new WebSocket(bridgeUrl());
   } catch (e) {
     useRemote.setState({ detail: e instanceof Error ? e.message : String(e) });
     return;

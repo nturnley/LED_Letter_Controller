@@ -15,6 +15,7 @@ import { HardwarePanel } from './ui/HardwarePanel';
 import { HardwareSetupModal } from './ui/HardwareSetupModal';
 import { SignPanel } from './ui/SignPanel';
 import { TestPanel } from './ui/TestPanel';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { WiringPanel } from './ui/WiringPanel';
 
 const TABS: { id: Panel; label: string; icon: typeof Type }[] = [
@@ -111,11 +112,11 @@ export default function App() {
           </nav>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {manifestError && <p className="m-3 rounded bg-rose-950 px-2 py-1 text-xs text-rose-200">{manifestError}</p>}
-            {panel === 'sign' && <SignPanel model={model} />}
-            {panel === 'wiring' && <WiringPanel model={model} />}
-            {panel === 'studio' && <StudioPanel model={model} />}
-            {panel === 'hardware' && <HardwarePanel model={model} />}
-            {panel === 'test' && <TestPanel model={model} />}
+            {panel === 'sign' && <ErrorBoundary label="sign tab"><SignPanel model={model} /></ErrorBoundary>}
+            {panel === 'wiring' && <ErrorBoundary label="wiring tab"><WiringPanel model={model} /></ErrorBoundary>}
+            {panel === 'studio' && <ErrorBoundary label="studio tab"><StudioPanel model={model} /></ErrorBoundary>}
+            {panel === 'hardware' && <ErrorBoundary label="hardware tab"><HardwarePanel model={model} /></ErrorBoundary>}
+            {panel === 'test' && <ErrorBoundary label="test tab"><TestPanel model={model} /></ErrorBoundary>}
           </div>
         </aside>
         <main className="relative flex min-w-0 flex-1 flex-col">

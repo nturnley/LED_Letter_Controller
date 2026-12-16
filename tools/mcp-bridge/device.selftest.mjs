@@ -1,0 +1,101 @@
+// Hermetic end-to-end test of the bridge's device save/backup, using a fake controller and a fake app tab.
+// Run: node device.selftest.mjs
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocket } from 'ws';
+
+const home = mkdtempSync(join(tmpdir(), 'bridge-test-'));
+const PORT = 8799;
+let failures = 0;
+const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`); if (!ok) failures++; };
+
+// --- fake WLED
+const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: { ins: [{ ssid: 'x' }] } })], ['/presets.json', '{"0":{}}']]);
+let corrupt = false;
+const wled = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (req.method === 'POST' && url.pathname === '/upload') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString();
+      const name = /filename="([^"]+)"/.exec(body)?.[1];
+      const start = body.indexOf('\r\n\r\n') + 4;
+      const end = body.lastIndexOf('\r\n--');
+      let content = body.slice(start, end);
+      if (corrupt) content = content.slice(0, -2);
+      files.set(name, content);
+      res.end('OK');
+    });
+    return;
+  }
+  const f = files.get(url.pathname);
+  if (f === undefined) { res.statusCode = 404; return res.end('nope'); }
+  res.end(f);
+});
+await new Promise((r) => wled.listen(0, '127.0.0.1', r));
+const wledAddr = `127.0.0.1:${wled.address().port}`;
+
+// --- daemon
+const daemon = spawn('node', ['bridge.js', 'serve'], { env: { ...process.env, HOME: home, LED_BRIDGE_PORT: String(PORT), LED_BRIDGE_ORIGINS: 'http://localhost:5173', LED_BRIDGE_TEST_LOOPBACK: '1' }, stdio: 'ignore' });
+await new Promise((r) => setTimeout(r, 1200));
+const token = readFileSync(join(home, '.led-letter-bridge-token'), 'utf8').trim();
+const call = async (method, params) => (await fetch(`http://127.0.0.1:${PORT}/call`, { method: 'POST', headers: { 'x-bridge-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ method, params }) })).json();
+
+// --- fake app tab
+const seen = [];
+const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { origin: 'http://localhost:5173' } });
+await new Promise((r) => ws.on('open', r));
+const project = { format: 'wledsign', version: 1, lines: ['MERRY'] };
+const patterns = [{ id: 'blur', label: 'Blur', rgb: ['255', '0', '0'] }];
+ws.on('message', (d) => {
+  const m = JSON.parse(String(d));
+  seen.push(m.method);
+  const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+  if (m.method === 'get_state') reply({ controller: { ip: wledAddr } });
+  else if (m.method === 'project_get') reply(project);
+  else if (m.method === 'pattern_list') reply(patterns);
+  else reply({ ok: true });
+});
+
+try {
+  let r = await call('device', { action: 'backup' });
+  check('backup writes cfg.json and presets.json', !r.error && Object.keys(r.result.saved).length === 2 && !String(Object.values(r.result.saved)).includes('failed'), r.error ?? '');
+  const dirMode = statSync(r.result.dir).mode & 0o777;
+  check('backup folder is private (700)', dirMode === 0o700, dirMode.toString(8));
+  check('backup contents match the controller', readFileSync(join(r.result.dir, 'cfg.json'), 'utf8') === files.get('/cfg.json'));
+
+  r = await call('device', { action: 'save_project' });
+  check('save_project stores and verifies by reading back', r.result?.verified === true, r.error ?? '');
+  check('the controller now holds the bundle', JSON.parse(files.get('/led-letter-project.json')).project.lines[0] === 'MERRY');
+
+  seen.length = 0;
+  r = await call('device', { action: 'load_project' });
+  check('load_project pushes project and patterns into the app', r.result?.loaded && seen.includes('project_set') && seen.includes('pattern_define'), r.error ?? '');
+
+  corrupt = true;
+  r = await call('device', { action: 'save_project' });
+  check('a corrupted upload is detected', /mismatch/.test(r.error ?? ''), r.error ?? '');
+  corrupt = false;
+
+  files.set('/led-letter-project.json', '{"format":"other"}');
+  r = await call('device', { action: 'load_project' });
+  check('a foreign file is refused', /not a led-letter bundle/.test(r.error ?? ''), r.error ?? '');
+  files.delete('/led-letter-project.json');
+  r = await call('device', { action: 'load_project' });
+  check('a missing file gives a clear error', !!r.error && /404|HTTP/.test(r.error), r.error ?? '');
+
+  r = await call('device', { action: 'backup', ip: '8.8.8.8' });
+  check('a public IP is refused', /LAN IP/.test(r.error ?? ''), r.error ?? '');
+  r = await call('device', { action: 'wipe' });
+  check('an unknown action is refused', /action must be/.test(r.error ?? ''), r.error ?? '');
+} finally {
+  ws.close();
+  daemon.kill();
+  wled.close();
+}
+console.log(failures ? `\n${failures} FAILED` : '\nall passed');
+process.exit(failures ? 1 : 0);

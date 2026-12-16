@@ -150,13 +150,20 @@ export const useStudio = create<StudioState>()(
     {
       name: 'led-letter-studio:project',
       version: 1,
-      partialize: (s) => ({ project: s.project }),
+      partialize: (s) => ({ project: s.project, panel: s.panel, showWiring: s.showWiring, showGizmo: s.showGizmo, playing: s.playing }),
       merge: (persisted, current) => {
-        const p = (persisted as { project?: SignProject } | undefined)?.project;
-        if (!p || p.format !== 'wledsign') return current;
+        const saved = persisted as { project?: SignProject; panel?: unknown; showWiring?: unknown; showGizmo?: unknown; playing?: unknown } | undefined;
+        const p = saved?.project;
+        const ui = {
+          panel: (['sign', 'wiring', 'studio', 'hardware', 'test'] as const).find((x) => x === saved?.panel) ?? current.panel,
+          showWiring: typeof saved?.showWiring === 'boolean' ? saved.showWiring : current.showWiring,
+          showGizmo: typeof saved?.showGizmo === 'boolean' ? saved.showGizmo : current.showGizmo,
+          playing: typeof saved?.playing === 'boolean' ? saved.playing : current.playing,
+        };
+        if (!p || p.format !== 'wledsign') return { ...current, ...ui };
         // Fill fields added after the save was written.
         const base = newProject();
-        return { ...current, project: { ...base, ...p, layout: { ...base.layout, ...p.layout, backdrop: { ...base.layout.backdrop, ...p.layout?.backdrop } }, choreo: { ...base.choreo, ...p.choreo } } };
+        return { ...current, ...ui, project: { ...base, ...p, layout: { ...base.layout, ...p.layout, backdrop: { ...base.layout.backdrop, ...p.layout?.backdrop } }, choreo: { ...base.choreo, ...p.choreo } } };
       },
     },
   ),

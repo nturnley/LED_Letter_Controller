@@ -9,7 +9,7 @@
 // whose custom header forces a CORS preflight that this server refuses, so web pages cannot call it.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -37,6 +37,9 @@ function loadToken() {
   return readFileSync(TOKEN_FILE, 'utf8').trim();
 }
 
+const isPrivate = (ip) =>
+  typeof ip === 'string' && (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || (process.env.LED_BRIDGE_TEST_LOOPBACK === '1' && /^127\.0\.0\.1(:\d+)?$/.test(ip)));
+
 // Talk to the controller over Wi-Fi directly (works when its USB serial side is hung). Private addresses only.
 async function controllerHttp(params, call) {
   let ip = params.ip;
@@ -44,7 +47,7 @@ async function controllerHttp(params, call) {
     const st = await call('get_state', {}, 8000);
     ip = st?.controller?.ip;
   }
-  if (!ip || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) throw new Error('need the controller\'s LAN IP (pass ip, or connect the app so it can report it)');
+  if (!isPrivate(ip)) throw new Error('need the controller\'s LAN IP (pass ip, or connect the app so it can report it)');
   const action = params.action ?? 'info';
   const base = `http://${ip}`;
   if (action === 'info') return (await fetch(`${base}/json/info`, { signal: AbortSignal.timeout(5000) })).json();
@@ -54,6 +57,63 @@ async function controllerHttp(params, call) {
     return r.json();
   }
   throw new Error('action must be info, state or reboot');
+}
+
+// Save things ON the controller (its own flash filesystem survives reboots and LED/Wi-Fi setting changes),
+// and keep dated copies of its settings on this computer. Never prints or returns Wi-Fi passwords.
+const BUNDLE_FILE = 'led-letter-project.json';
+const BACKUP_DIR = join(homedir(), '.led-letter-backups');
+
+async function deviceOp(params, call) {
+  const st = params.ip ? { controller: { ip: params.ip } } : await call('get_state', {}, 8000);
+  const ip = st?.controller?.ip;
+  if (!isPrivate(ip)) throw new Error("need the controller's LAN IP (pass ip, or connect the app so it can report it)");
+  const base = `http://${ip}`;
+  const get = async (file) => {
+    const r = await fetch(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
+    return r.text();
+  };
+  const action = params.action;
+  if (action === 'backup') {
+    const dir = join(BACKUP_DIR, new Date().toISOString().replace(/[:.]/g, '-'));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const saved = {};
+    for (const f of ['cfg.json', 'presets.json']) {
+      try {
+        const text = await get(f);
+        JSON.parse(text);
+        writeFileSync(join(dir, f), text, { mode: 0o600 });
+        saved[f] = text.length;
+      } catch (e) {
+        saved[f] = `failed: ${e.message}`;
+      }
+    }
+    return { dir, saved };
+  }
+  if (action === 'save_project') {
+    const project = await call('project_get', {}, 8000);
+    const patterns = await call('pattern_list', {}, 8000);
+    const bundle = JSON.stringify({ format: 'led-letter-bundle', version: 1, savedAt: new Date().toISOString(), project, patterns });
+    const form = new FormData();
+    form.append('data', new Blob([bundle], { type: 'application/json' }), `/${BUNDLE_FILE}`);
+    const r = await fetch(`${base}/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`upload failed: HTTP ${r.status}`);
+    const back = await get(BUNDLE_FILE); // read it back to prove it landed intact
+    if (back !== bundle) throw new Error('the controller stored a different file than was sent (read-back mismatch)');
+    return { saved: BUNDLE_FILE, bytes: bundle.length, patterns: patterns.length, letters: project?.lines, verified: true };
+  }
+  if (action === 'load_project') {
+    const bundle = JSON.parse(await get(BUNDLE_FILE));
+    if (bundle.format !== 'led-letter-bundle' || bundle.version !== 1) throw new Error('the file on the controller is not a led-letter bundle');
+    await call('project_set', { project: bundle.project }, 15000);
+    for (const spec of bundle.patterns ?? []) await call('pattern_define', { spec, select: false }, 8000);
+    return { loaded: true, savedAt: bundle.savedAt, patterns: (bundle.patterns ?? []).length };
+  }
+  if (action === 'files') {
+    return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
+  }
+  throw new Error('action must be backup, save_project, load_project or files');
 }
 
 // --------------------------------------------------------------------------------------- daemon
@@ -93,6 +153,7 @@ async function serve() {
       }
       try {
         const { method, params, timeoutMs } = JSON.parse(body);
+        if (method === 'device') return send(200, { result: await deviceOp(params ?? {}, call) });
         if (method === 'controller_http') return send(200, { result: await controllerHttp(params ?? {}, call) });
         return send(200, { result: await call(method, params, timeoutMs) });
       } catch (e) {
@@ -218,6 +279,28 @@ async function mcp() {
     { action: z.enum(['info', 'state', 'reboot']), ip: z.string().optional() },
     async (args) => run('controller_http', args),
   );
+  tool(
+    'device',
+    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), files (list files on the controller).',
+    { action: z.enum(['backup', 'save_project', 'load_project', 'files']), ip: z.string().optional() },
+    async (args) => run('device', args, 40000),
+  );
+  tool(
+    'pattern_define',
+    'Create or replace a custom LED pattern live (no page reload, no deploy), and select it. spec: { id (lowercase), label, expect?, params?: {name: number}, lets?: [[name, expr]], rgb: [r,g,b] each 0-255 OR hsv: [h,s,v] each 0-1 }. Expressions are per LED. Variables: i n t x y nx ny u (0..1 along the wire) owner owners outer ring ringN pi speed master index count every trail, plus your params and earlier lets. Functions: sin cos tan abs floor ceil round sqrt exp log sign frac pow min max mod clamp mix step smooth tri hash(i,salt) pulse(x,width) if(c,a,b). Operators: + - * / % ^ < <= > >= == != && || ! ?:. A broken definition is rejected with a message and the old one keeps running. Then use test_run with pattern "custom:<id>".',
+    { spec: z.record(z.any()), select: z.boolean().optional() },
+    'pattern_define',
+  );
+  tool('pattern_remove', 'Delete a custom pattern by id.', { id: z.string() }, 'pattern_remove');
+  tool('pattern_list', 'List the custom patterns saved in the browser.', {}, 'pattern_list');
+  tool(
+    'remap_set',
+    'Re-map one letter\'s LED wiring. letter: char or id like "0-1". Give first+last (1-based hole numbers) to build an order between them, or order (array of 0-based hole indexes, a permutation), or reverse:true, or extras: [[x,y],...] (mm, letter-local) for LEDs the design lacks, or reset:true. Returns the resulting order and the longest hop in mm (a 4 in pixel string cannot span more than about 104).',
+    { letter: z.string(), first: z.number().int().optional(), last: z.number().int().optional(), order: z.array(z.number().int()).optional(), reverse: z.boolean().optional(), extras: z.array(z.array(z.number())).optional(), reset: z.boolean().optional() },
+    'remap_set',
+  );
+  tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
+  tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');
   tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');
   tool('set_tab', 'Switch the app tab.', { tab: z.enum(['sign', 'wiring', 'studio', 'hardware', 'test']) }, 'set_tab');
 

@@ -223,7 +223,7 @@ export function layoutSign(
         line: it.line,
         word: it.word,
         readingIndex: placed.length,
-        def: it.def!,
+        def: withExtras(it.def!, o?.extras),
         position: [
           p.x - Math.sin(angle) * up + (o?.dx ?? 0),
           baseline + p.y + Math.cos(angle) * up + (o?.dy ?? 0),
@@ -273,6 +273,35 @@ export function worldToLetter(l: PlacedLetter, world: Vec3): Vec3 {
 // ---------------------------------------------------------------------------- wiring
 
 /** Manifest localIndex for each physical position along the letter's string. */
+export function isPermutation(order: readonly number[] | undefined, n: number): order is number[] {
+  if (!order || order.length !== n) return false;
+  const seen = new Uint8Array(n);
+  for (const v of order) {
+    if (!Number.isInteger(v) || v < 0 || v >= n || seen[v]) return false;
+    seen[v] = 1;
+  }
+  return true;
+}
+
+/** The pixel order to use for a letter: a valid remapped order, else entry hole + direction. */
+export function resolveOrder(count: number, o?: Partial<Pick<LetterOverride, 'order' | 'entryIndex' | 'reversed'>>): number[] {
+  if (isPermutation(o?.order, count)) return o!.order!;
+  return physicalOrder(count, o?.entryIndex ?? 0, o?.reversed ?? false);
+}
+
+/** A letter definition with the override's extra LEDs appended as additional holes. */
+export function withExtras(def: LetterDef, extras?: Vec3[]): LetterDef {
+  if (!extras?.length) return def;
+  const base = def.leds.length;
+  return {
+    ...def,
+    leds: [
+      ...def.leds,
+      ...extras.map((position, j) => ({ localIndex: base + j, position, normal: [0, 0, 1] as Vec3, contourGroup: 'outer' })),
+    ],
+  };
+}
+
 export function physicalOrder(count: number, entryIndex: number, reversed: boolean): number[] {
   const e = ((entryIndex % count) + count) % count;
   return Array.from({ length: count }, (_, k) => (reversed ? (e - k + count) % count : (e + k) % count));
@@ -365,7 +394,7 @@ export function buildPixelMap(
       const l = letters[li]!;
       const o = overrides[id];
       const n = letterPixelCount(l);
-      const order = physicalOrder(n, o?.entryIndex ?? 0, o?.reversed ?? false);
+      const order = resolveOrder(n, o);
       letterRanges[id] = { start: g, stop: g + n };
       for (const local of order) {
         const led = l.def.leds[local]!;

@@ -11,11 +11,14 @@ import {
   PATTERNS,
   rampLevel,
   renderPattern,
+  type PatternId,
   type PatternParams,
   type Verdict,
 } from '../sim/letterTest';
 import { useStudio } from '../state/store';
 import { testActions, useTestField, useTestStore } from '../remote/testStore';
+import { CUSTOM_PREFIX, findSpec, renderCustom, useCustomPatterns } from '../sim/customPatterns';
+import { RemapPanel } from './RemapPanel';
 import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
 import type { PlacedLetter } from '../sign/layout';
@@ -48,6 +51,7 @@ export function TestPanel({ model }: { model: SignModel }) {
   const steps = useStudio((s) => s.project.choreo.steps);
   const letters = model.layout.letters;
   const [picked, setPicked] = useTestField('picked');
+  const customSpecs = useCustomPatterns((s) => s.specs);
   // The picked letters as one string, in the order they are wired (global pixel order).
   const segs = useMemo(() => {
     const list = picked
@@ -170,7 +174,9 @@ export function TestPanel({ model }: { model: SignModel }) {
           for (const sg of L.segs) renderSegment(scratch.current, indicesRef.current.subarray(sg.offset, sg.offset + sg.count), stepStateFor(step, sg.letter.id), now, step.bri);
           for (let i = 0; i < L.ctx.n * 3; i++) scratch.current[i] = Math.round(scratch.current[i]! * L.params.master);
         }
-      } else renderPattern(scratch.current, L.ctx, L.pattern, L.params, (now - L.t0) / 1000);
+      } else if (L.pattern.startsWith(CUSTOM_PREFIX)) {
+        renderCustom(scratch.current, L.ctx, L.pattern, L.params, (now - L.t0) / 1000);
+      } else renderPattern(scratch.current, L.ctx, L.pattern as PatternId, L.params, (now - L.t0) / 1000);
       for (const sg of L.segs) frame.set(scratch.current.subarray(sg.offset * 3, (sg.offset + sg.count) * 3), sg.range.start * 3);
     };
     const meter = setInterval(() => {
@@ -319,7 +325,9 @@ export function TestPanel({ model }: { model: SignModel }) {
               ? 'Plays every step of your show in order on the picked letter(s), using each step’s own duration. The same effect engine as the 3D preview, streamed to the real LEDs.'
               : `Runs “${stepObj?.name ?? '?'}” on the picked letter(s) only, exactly as the preview shows it${stepState ? ` (WLED effect ${stepState.fx}, speed ${stepState.sx}, intensity ${stepState.ix})` : ''}. Each letter runs its own copy of the effect along its wire order.`,
         }
-      : PATTERNS.find((x) => x.id === pattern)!;
+      : pattern.startsWith(CUSTOM_PREFIX)
+        ? { id: pattern, label: findSpec(pattern)?.label ?? pattern, expect: findSpec(pattern)?.expect ?? (findSpec(pattern) ? 'A pattern you defined.' : 'This custom pattern no longer exists. Pick another.') }
+        : PATTERNS.find((x) => x.id === pattern) ?? PATTERNS[0]!;
   const focus = pattern === 'inspect' ? k : pattern === 'firstN' ? Math.min(Math.max(params.count, 1), n) - 1 : null;
   const sending = hw.streaming;
 
@@ -404,6 +412,12 @@ export function TestPanel({ model }: { model: SignModel }) {
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
       </Section>
 
+      {segs.length === 1 && (
+        <Section title="Re-map this letter's wiring">
+          <RemapPanel letter={segs[0]!.letter} override={segs[0]!.ov} />
+        </Section>
+      )}
+
       <Section title="Pattern">
         <div className="grid grid-cols-2 gap-1">
           {PATTERNS.map((x) => (
@@ -412,6 +426,15 @@ export function TestPanel({ model }: { model: SignModel }) {
             </Button>
           ))}
         </div>
+        {customSpecs.length > 0 && (
+          <div className="grid grid-cols-2 gap-1" data-testid="custom-patterns">
+            {customSpecs.map((x) => (
+              <Button key={x.id} variant={pattern === CUSTOM_PREFIX + x.id ? 'primary' : 'default'} onClick={() => setPattern((CUSTOM_PREFIX + x.id) as never)}>
+                {x.label}
+              </Button>
+            ))}
+          </div>
+        )}
         <Button variant={pattern === 'step' ? 'primary' : 'default'} onClick={() => setPattern('step')} disabled={!steps.length}>
           Show step (from the Studio)
         </Button>
@@ -437,7 +460,7 @@ export function TestPanel({ model }: { model: SignModel }) {
             <ColorInput value={params.color} onChange={(color) => p({ color })} />
           </Field>
         )}
-        {['walk', 'rainbow', 'sweep', 'fade', 'swap', 'celebrate'].includes(pattern) && (
+        {(['walk', 'rainbow', 'sweep', 'fade', 'swap', 'celebrate'].includes(pattern) || pattern.startsWith(CUSTOM_PREFIX)) && (
           <Field label="Speed">
             <Slider value={params.speed} min={1} max={60} onChange={(speed) => p({ speed })} />
           </Field>

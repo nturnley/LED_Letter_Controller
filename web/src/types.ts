@@ -65,6 +65,13 @@ export interface LetterOverride {
   reversed: boolean;
   /** Edited LED positions in letter-local mm, keyed by localIndex. */
   ledPositions: Record<number, Vec3>;
+  /**
+   * Remapped wiring: the hole (localIndex) each pixel sits in, in physical order. When set it replaces
+   * entryIndex/reversed. Must be a permutation of 0..count-1 (count includes extras) or it is ignored.
+   */
+  order?: number[];
+  /** LEDs on the real letter that the design lacks (letter-local mm). They become holes count..count+k-1. */
+  extras?: Vec3[];
 }
 
 export interface ChannelConfig {
