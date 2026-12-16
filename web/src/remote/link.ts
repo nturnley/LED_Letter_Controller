@@ -320,9 +320,24 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
 let socket: WebSocket | null = null;
 let stopMirror: (() => void) | null = null;
 
+/** Set when the bridge gave the link to a newer tab; cleared when this tab is shown again. */
+let replaced = false;
+let replacedAt = 0;
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && replaced) {
+      replaced = false;
+      connect();
+    }
+  });
+}
+
 function connect(): void {
   const { enabled } = useRemote.getState();
+  // A tab that was replaced waits, then takes the link back only while it is visible (so a closed or hidden tab never steals it).
+  if (replaced && (document.hidden || Date.now() - replacedAt < 15000)) return;
   if (!enabled || socket) return;
+  replaced = false;
   useRemote.setState({ status: 'connecting', detail: 'Looking for the bridge…' });
   let ws: WebSocket;
   try {
@@ -358,8 +373,15 @@ function connect(): void {
       ws.send(JSON.stringify({ id: msg.id, error: e instanceof Error ? e.message : String(e) }));
     }
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     if (socket === ws) socket = null;
+    if (ev.code === 4000) {
+      // Another tab connected and the bridge handed it the link. Do not fight it: two tabs would keep taking it from each other.
+      replaced = true;
+      replacedAt = Date.now();
+      useRemote.setState({ status: 'off', detail: 'Another tab of this app is connected to the bridge. Switch to this tab to take it back.' });
+      return;
+    }
     useRemote.setState({ status: 'off', detail: useRemote.getState().enabled ? 'Bridge not running; retrying…' : '' });
   };
   ws.onerror = () => ws.close();
