@@ -10,6 +10,7 @@ import { useRemote } from '../remote/link';
 import { DriverHelp } from './DriverHelp';
 import { HealthBadge } from './HealthBadge';
 import { WifiPanel } from './WifiPanel';
+import { ActivityLogPanel } from './ActivityLogPanel';
 import { Button, downloadBlob, downloadJson, Field, NumberInput, Section, Toggle } from './controls';
 
 export function HardwarePanel({ model }: { model: SignModel }) {
@@ -225,6 +226,10 @@ export function HardwarePanel({ model }: { model: SignModel }) {
           />
         </div>
         <p className="text-[11px] text-zinc-500">The project autosaves in this browser.</p>
+      </Section>
+
+      <Section title="Activity log">
+        <ActivityLogPanel />
       </Section>
 
       <Section title="Serial log">

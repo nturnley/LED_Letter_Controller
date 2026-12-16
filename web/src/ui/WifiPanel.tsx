@@ -67,6 +67,7 @@ export function WifiPanel() {
 
   return (
     <Section title="Wi-Fi on the controller">
+      <div data-testid="wifi" className="space-y-2">
       {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB first. The network is sent through the cable, so the controller does not need to be on Wi-Fi yet.</p>}
       {hw.connected && (
         <p className="text-[11px] text-zinc-400">
@@ -144,6 +145,7 @@ export function WifiPanel() {
       <p className="text-[10px] text-zinc-600">
         Only 2.4 GHz networks work. This page is https, so a browser may block live control of the controller over http; use the link above to open its own page.
       </p>
+      </div>
     </Section>
   );
 }

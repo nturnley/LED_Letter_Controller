@@ -9,6 +9,7 @@ import { PATTERNS, type PatternParams } from '../sim/letterTest';
 import { CUSTOM_PREFIX, definePattern, removePattern, useCustomPatterns } from '../sim/customPatterns';
 import type { CustomPatternSpec } from '../sim/expr';
 import { clearErrors, useErrors } from '../state/errors';
+import { activityText, clearActivity, onActivity, useActivity } from '../state/activity';
 import { mapShowColors } from '../studio/recolor';
 import { pushShowToController } from '../hardware/pushShow';
 import { isPrivateIp } from '../state/deviceMemory';
@@ -217,6 +218,14 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
   async pattern_list() {
     return useCustomPatterns.getState().specs;
   },
+  async get_activity(p) {
+    const n = Math.min(Math.max(Number(p.limit) || 150, 1), 1500);
+    return activityText(useActivity.getState().list, n);
+  },
+  async clear_activity() {
+    clearActivity();
+    return { cleared: true };
+  },
   async get_errors() {
     return useErrors.getState().list;
   },
@@ -303,6 +312,7 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
 };
 
 let socket: WebSocket | null = null;
+let stopMirror: (() => void) | null = null;
 
 function connect(): void {
   const { enabled } = useRemote.getState();
@@ -319,6 +329,12 @@ function connect(): void {
   ws.onopen = () => {
     useRemote.setState({ status: 'connected', detail: 'Connected to the bridge' });
     ws.send(JSON.stringify({ hello: { page: location.href, ua: navigator.userAgent.slice(0, 80) } }));
+    // Mirror the activity diary to the bridge's file: the recent past first, then every new entry as it happens.
+    ws.send(JSON.stringify({ activityBacklog: useActivity.getState().list.slice(-120) }));
+    stopMirror?.();
+    stopMirror = onActivity((e) => {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ activity: e }));
+    });
   };
   ws.onmessage = async (ev) => {
     let msg: { id: number; method: string; params?: Params };

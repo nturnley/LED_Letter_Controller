@@ -1,6 +1,7 @@
 import { ledmapFile, presetsFile, showCommandLines, jsonLine, type ShowCompileResult } from './wledCompiler';
 import { setBootPreset, uploadPresets, type BootResult, type WiringPayload } from './bootPreset';
 import { useHardware } from './useHardware';
+import { logActivity } from '../state/activity';
 import { useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
 
@@ -30,10 +31,17 @@ export function buildWiring(model: SignModel, show: ShowCompileResult, bundle: u
 
 export async function pushShowToController(show: ShowCompileResult, ip: string | undefined, progress: (s: string) => void = () => {}, wiring?: WiringPayload): Promise<PushOutcome> {
   const hw = useHardware.getState();
+  const say = progress;
+  progress = (s) => {
+    logActivity('push', s);
+    say(s);
+  };
+  logActivity('push', `Push started: ${show.presets.length} presets, ip ${ip ?? 'none'}, ${wiring ? `outputs ${wiring.outputs.map((o) => o.len).join('/')}` : 'no wiring'}`);
   const noBoot: BootResult = { ok: false, via: 'none', message: 'Not attempted.' };
   if (ip) {
     progress('Writing every preset to the controller over Wi-Fi…');
     const up = await uploadPresets(ip, presetsFile(show) as Record<string, unknown>, show.playlist.id, fetch, wiring);
+    logActivity('push', `Bridge upload: ${up.reachedBridge ? (up.ok ? 'ok' : 'failed') : 'bridge not reachable'} — ${up.message}`);
     if (up.reachedBridge) {
       return { ok: up.ok, saved: !!up.boot, method: 'wifi-file', stored: up.message, boot: up.boot ?? noBoot, wiring: up.wiring ?? (up.ok ? 'Not changed.' : 'Not applied.') };
     }

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { logActivity } from './activity';
 
 /** Crashes and stray errors, kept so the error screen can show them and the bridge can read them. */
 export interface AppError {
@@ -25,6 +26,7 @@ export const useErrors = create<{ list: AppError[]; crashed: AppError | null }>(
 export function reportError(where: string, err: unknown, crashed = false): void {
   const e = err instanceof Error ? err : new Error(typeof err === 'string' ? err : JSON.stringify(err));
   const item: AppError = { at: new Date().toISOString(), where, message: e.message.slice(0, 500), stack: e.stack?.split('\n').slice(0, 8).join('\n') };
+  logActivity('error', `${crashed ? 'CRASH' : 'error'} in ${where}: ${item.message}`);
   const list = [...useErrors.getState().list, item].slice(-MAX);
   useErrors.setState({ list, crashed: crashed ? item : useErrors.getState().crashed });
   try {

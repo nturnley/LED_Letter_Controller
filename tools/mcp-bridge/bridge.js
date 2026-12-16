@@ -9,7 +9,7 @@
 // whose custom header forces a CORS preflight that this server refuses, so web pages cannot call it.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync, appendFileSync, statSync, renameSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -294,6 +294,35 @@ export async function pushPresets(ip, presets, boot, fetchFn = fetch, wiring) {
   return out;
 }
 
+// --------------------------------------------------------------------------------------- activity diary
+// Every click, setting change and controller event the page reports lands here, in a file that survives a crashed or frozen tab.
+const ACTIVITY_FILE = join(homedir(), '.led-letter-activity.log');
+const seenActivity = new Set();
+export function appendActivity(e, backlog = false) {
+  if (!e || typeof e !== 'object') return;
+  const key = `${e.at}|${e.kind}|${e.text}`;
+  if (backlog) {
+    if (seenActivity.has(key)) return;
+  }
+  seenActivity.add(key);
+  if (seenActivity.size > 4000) seenActivity.clear();
+  const line = `${String(e.at).slice(0, 30)} +${((Number(e.ms) || 0) / 1000).toFixed(1)}s ${String(e.kind).slice(0, 10).padEnd(8)} ${String(e.text).replace(/[\r\n]+/g, ' ').slice(0, 300)}\n`;
+  try {
+    if (existsSync(ACTIVITY_FILE) && statSync(ACTIVITY_FILE).size > 2e6) renameSync(ACTIVITY_FILE, ACTIVITY_FILE + '.1');
+    appendFileSync(ACTIVITY_FILE, line, { mode: 0o600 });
+  } catch { /* the diary must never take the bridge down */ }
+}
+export function activityTail(lines = 150, sinceMinutes) {
+  let text = '';
+  try { text = readFileSync(ACTIVITY_FILE, 'utf8'); } catch { return 'No activity recorded yet.'; }
+  let all = text.split('\n').filter(Boolean);
+  if (sinceMinutes) {
+    const cut = Date.now() - sinceMinutes * 60000;
+    all = all.filter((l) => { const t = Date.parse(l.slice(0, 24)); return !Number.isFinite(t) || t >= cut; });
+  }
+  return all.slice(-Math.min(Math.max(lines, 1), 1500)).join('\n');
+}
+
 // --------------------------------------------------------------------------------------- daemon
 async function serve() {
   const { WebSocketServer } = await import('ws');
@@ -355,6 +384,7 @@ async function serve() {
       try {
         const { method, params, timeoutMs } = JSON.parse(body);
         if (method === 'device') return send(200, { result: await deviceOp(params ?? {}, call) });
+        if (method === 'activity_tail') return send(200, { result: activityTail(Number(params?.lines) || 150, Number(params?.sinceMinutes) || undefined) });
         if (method === 'controller_http') return send(200, { result: await controllerHttp(params ?? {}, call) });
         return send(200, { result: await call(method, params, timeoutMs) });
       } catch (e) {
@@ -384,7 +414,12 @@ async function serve() {
       } catch {
         return;
       }
-      if (msg.hello) appInfo = { ...appInfo, ...msg.hello };
+      if (msg.hello) {
+        appInfo = { ...appInfo, ...msg.hello };
+        appendActivity({ at: new Date().toISOString(), ms: 0, kind: 'session', text: '--- app connected to the bridge ---' });
+      }
+      if (msg.activityBacklog && Array.isArray(msg.activityBacklog)) for (const e of msg.activityBacklog.slice(-120)) appendActivity(e, true);
+      if (msg.activity) appendActivity(msg.activity);
       const p = pending.get(msg.id);
       if (!p) return;
       pending.delete(msg.id);
@@ -503,6 +538,8 @@ async function mcp() {
   tool('serial_baud', 'Set the speed the web app opens the USB port at (must match the controller) and reconnect.', { baud: z.number().int() }, 'set_serial_baud');
   tool('show_map_colors', 'Replace exact colours everywhere in the Studio show, e.g. pairs [[[255,40,30],[255,0,0]]]. Then call push_show to save it to the controller.', { pairs: z.array(z.array(z.array(z.number()))) }, 'show_map_colors');
   tool('push_show', 'Do what the big Push show button does: save every preset and the playlist to the controller memory over USB, start it, and set it as the boot preset so it plays after a power cycle (verified by read-back).', {}, 'push_and_boot');
+  server.tool('app_activity', 'The diary of what the user did in the app (clicks, tab changes, Test-tab settings, pushes) and what the app and controller did in response (stream start/stop, controller restarts, errors), with a heartbeat every 10 s. Read this when something crashed to see exactly what led up to it. Kept in a file, so it works even when the page has frozen or reloaded. Lines marked PREVIOUS SESSION DID NOT END CLEANLY mean the page died there.', { lines: z.number().int().min(1).max(1500).optional(), sinceMinutes: z.number().min(1).max(1440).optional() }, async (a) => run('activity_tail', a));
+  tool('app_activity_clear', 'Clear the activity diary in the page (the file on disk keeps its history).', {}, 'clear_activity');
   tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
   tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');
   tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');

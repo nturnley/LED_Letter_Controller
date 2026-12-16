@@ -133,6 +133,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = await call('get_errors');
     check('errors can be cleared', (r.result ?? []).length === 0);
 
+    // ---- activity diary
+    r = await call('get_activity', { limit: 1500 });
+    const diary = r.result ?? '';
+    check('diary: clicks are recorded with what was clicked', /click\s+.*Build order/.test(diary), diary.slice(-300));
+    check('diary: tab switches are recorded', /tab\s+Switched to the test tab/.test(diary));
+    check('diary: Test-tab setting changes are recorded', /test\s+Test settings: .*pattern/.test(diary));
+    check('diary: a window error is recorded', /error\s+window error: synthetic window error/.test(diary));
+    // Simulate a crash: the page never gets to mark itself as cleanly closed.
+    await page.evaluate(() => { window.addEventListener('pagehide', () => localStorage.setItem('led-letter-studio:alive', '1')); });
+    await page.reload();
+    await new Promise((r2) => setTimeout(r2, 1500));
+    r = await call('get_activity', { limit: 1500 });
+    check('diary: survives a reload and flags an unclean previous session', /DID NOT END CLEANLY/.test(r.result ?? ''), (r.result ?? '').slice(-200));
+    check('diary: a normal close is marked as normal', /Page closed or reloaded normally/.test(r.result ?? ''));
+    await call('set_tab', { tab: 'hardware' });
+    const pw = page.locator('[data-testid="wifi"] input[type="password"]');
+    if (await pw.count()) {
+      await page.locator('[data-testid="wifi"] input').first().evaluate((el) => el.removeAttribute('disabled')).catch(() => {});
+      await pw.evaluate((el) => { el.removeAttribute('disabled'); });
+      await pw.fill('SuperSecret-Pass-123').catch(() => {});
+      await page.locator('[data-testid="wifi"] input').first().fill('MyHomeNetwork').catch(() => {});
+      await page.getByRole('heading').first().click().catch(() => {});
+    }
+    r = await call('get_activity', { limit: 1500 });
+    check('diary: Wi-Fi name and password never appear', !/SuperSecret|MyHomeNetwork/.test(r.result ?? ''), '');
+    await page.getByTestId('activity-log').waitFor({ timeout: 4000 });
+    check('diary: shown on the Hardware tab', /Page loaded/.test(await page.getByTestId('activity-lines').innerText()));
+
     check('no uncaught page errors during the whole run', errs.length === 0, errs.join(' | ').slice(0, 300));
   } catch (e) {
     check('script ran to the end', false, e.message);
