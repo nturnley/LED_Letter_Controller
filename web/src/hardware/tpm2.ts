@@ -16,6 +16,15 @@ export const TPM2_END = 0x36;
 /** tpm2 carries the payload length in 16 bits. */
 export const TPM2_MAX_PAYLOAD = 0xffff;
 
+/**
+ * WLED treats a bare 0xB0-0xBF byte on the serial port as "switch baud rate". A bright pixel value in that
+ * range, seen outside a frame (after a dropped byte), would cut the link and force a reset. Nudge those
+ * values by at most 8/255 so they can never be mistaken for a command. Invisible to the eye.
+ */
+export function safeByte(v: number): number {
+  return v >= 0xb0 && v <= 0xbf ? (v < 0xb8 ? 0xaf : 0xc0) : v;
+}
+
 /** Build one tpm2 data frame: C9 DA len_hi len_lo <rgb...> 36. */
 export function tpm2Packet(rgb: Uint8Array, out?: Uint8Array): Uint8Array {
   const len = rgb.length;
@@ -25,7 +34,7 @@ export function tpm2Packet(rgb: Uint8Array, out?: Uint8Array): Uint8Array {
   packet[1] = TPM2_DATA_FRAME;
   packet[2] = (len >> 8) & 0xff;
   packet[3] = len & 0xff;
-  packet.set(rgb, 4);
+  for (let i = 0; i < len; i++) packet[4 + i] = safeByte(rgb[i]!);
   packet[len + 4] = TPM2_END;
   return packet;
 }
