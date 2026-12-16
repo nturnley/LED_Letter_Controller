@@ -1,6 +1,6 @@
 import { Clipboard, Download, Radio, SkipBack, SkipForward, Square, Check, CircleSlash, Palette } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { serial, useHardware } from '../hardware/useHardware';
+import { linkBytesPerSec, serial, useHardware } from '../hardware/useHardware';
 import { streamBudget } from '../hardware/tpm2';
 import { engine } from '../sim/engine';
 import { renderSegment } from '../sim/effects';
@@ -217,9 +217,10 @@ export function TestPanel({ model }: { model: SignModel }) {
 
   const deviceCount = hw.info?.leds?.count;
   const span = Math.max(n, spanOf());
-  const budget = streamBudget(span, fps, serial.baud);
+  const bytesPerSec = linkBytesPerSec();
+  const budget = streamBudget(span, fps, bytesPerSec * 10);
   const frameBytes = span * 3 + 5;
-  const maxFps = serial.baud / 10 / Math.max(frameBytes, 1);
+  const maxFps = bytesPerSec / Math.max(frameBytes, 1);
   const st = hw.streamStats;
 
   const startSend = async () => {
@@ -235,7 +236,7 @@ export function TestPanel({ model }: { model: SignModel }) {
     const usable = Math.max(1, Math.floor(maxFps * 0.9));
     if (fps > usable) {
       setFps(usable);
-      setNote(`${fps} fps does not fit through ${serial.baud} baud with ${span} pixels, so the rate was lowered to ${usable} fps.`);
+      setNote(`${fps} fps does not fit through the link with ${span} pixels, so the rate was lowered to ${usable} fps.`);
     }
     await hw.startStream(span, Math.min(fps, usable), wireFrame, { escalate: false });
   };
@@ -312,7 +313,7 @@ export function TestPanel({ model }: { model: SignModel }) {
         ip: hw.info?.ip,
       },
       stream: {
-        baud: serial.baud,
+        baud: hw.mode === 'net' ? 0 : serial.baud,
         'target fps': fps,
         'actual fps': st.fps ? st.fps.toFixed(1) : undefined,
         'frames sent': st.sent,
@@ -412,7 +413,7 @@ export function TestPanel({ model }: { model: SignModel }) {
           </Button>
         </div>
         <HealthBadge compact />
-        {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB in the Hardware tab to drive the real letters. The 3D preview works without it.</p>}
+        {!hw.connected && <p className="text-[11px] text-zinc-500">Connect to the controller (Hardware tab, Wi-Fi) to drive the real letters. The 3D preview works without it.</p>}
         <Field label="Frame rate">
           <NumberInput value={fps} min={5} max={60} onChange={setFps} suffix="fps" />
         </Field>
@@ -420,7 +421,7 @@ export function TestPanel({ model }: { model: SignModel }) {
         <Field label="Brightness" hint="Scales every pattern except the power ramp">
           <Slider value={Math.round(params.master * 100)} min={1} max={100} onChange={(v) => p({ master: v / 100 })} />
         </Field>
-        {!budget.ok && <p className="text-[11px] text-amber-300">This rate needs more than the {serial.baud} baud link can carry; frames will drop.</p>}
+        {!budget.ok && <p className="text-[11px] text-amber-300">This rate needs more than the link can carry; frames will drop.</p>}
         {note && <p className="rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300">{note}</p>}
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
       </Section>
@@ -562,7 +563,7 @@ export function TestPanel({ model }: { model: SignModel }) {
           <Row k="Estimated current (picked letters)" v={`${amps.now.toFixed(2)} A · ${(amps.now * 12).toFixed(1)} W at 12 V`} />
           <Row k="Peak this session" v={`${amps.peak.toFixed(2)} A`} />
           <Row k="Frame size" v={`${frameBytes} bytes`} />
-          <Row k="Link" v={`${serial.baud} baud · max ${maxFps.toFixed(0)} fps`} />
+          <Row k="Link" v={hw.mode === 'net' ? `Wi-Fi · up to ${Math.min(maxFps, 60).toFixed(0)} fps` : `${serial.baud} baud · max ${maxFps.toFixed(0)} fps`} />
           <Row k="Streaming" v={sending ? 'yes' : 'no'} />
           <Row k="Actual rate" v={sending ? `${st.fps.toFixed(1)} fps (target ${fps})` : undefined} warn={sending && st.fps < fps * 0.8} />
           <Row k="Frames sent / dropped" v={`${st.sent} / ${st.dropped}`} warn={st.dropped > 0} />

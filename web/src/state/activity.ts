@@ -184,6 +184,7 @@ function hwView() {
   const s = useHardware.getState();
   return {
     connected: s.connected,
+    mode: s.mode,
     streaming: s.streaming,
     busy: s.busy,
     baud: s.baud,

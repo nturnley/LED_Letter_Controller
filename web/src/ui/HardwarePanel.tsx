@@ -1,6 +1,7 @@
 import { Download, FolderOpen, Plug, PlugZap, Power, Radio, Save, Send, Square, Wrench } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { useHardware } from '../hardware/useHardware';
+import { linkBytesPerSec, useHardware } from '../hardware/useHardware';
+import { useControllerLink } from '../state/autoConnect';
 import { cfgFragment, compileShow, jsonLine, ledmapFile, presetsFile, showCommandLines } from '../hardware/wledCompiler';
 import { streamBudget } from '../hardware/tpm2';
 import { BAUD_CHOICES, preferredBaud, serialSupported, setPreferredBaud } from '../hardware/webSerial';
@@ -29,7 +30,11 @@ export function HardwarePanel({ model }: { model: SignModel }) {
   );
   const deviceCount = hw.info?.leds?.count;
   const mismatch = deviceCount !== undefined && deviceCount !== model.map.total;
-  const budget = streamBudget(model.map.total, fps, hw.baud);
+  const bytesPerSec = linkBytesPerSec();
+  const budget = streamBudget(model.map.total, fps, bytesPerSec * 10);
+  const remembered = useControllerLink((c) => c.remembered);
+  const [ipText, setIpText] = useState('');
+  const targetIp = (ipText.trim() || remembered?.ip || '').trim();
   const spatialSteps = project.choreo.steps.filter((s) => s.spatial);
   const slug = project.name.replace(/[^\w-]+/g, '_') || 'sign';
 
@@ -46,7 +51,33 @@ export function HardwarePanel({ model }: { model: SignModel }) {
 
   return (
     <div>
-      <Section title="USB controller (Web Serial)">
+      <Section title="Wi-Fi link (no cable)">
+        <p className="text-[11px] text-zinc-400">Drives the controller over your network through the local bridge. This is the normal way to connect.</p>
+        <div className="flex flex-wrap items-end gap-1">
+          <Field label="Controller address">
+            <input
+              className="w-40 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+              placeholder={remembered?.ip ?? '192.168.x.x'}
+              value={ipText}
+              onChange={(e) => setIpText(e.target.value)}
+              aria-label="Controller address"
+            />
+          </Field>
+          {hw.connected && hw.mode === 'net' ? (
+            <Button onClick={() => void hw.disconnect()} disabled={hw.busy}>
+              <PlugZap size={13} /> Disconnect
+            </Button>
+          ) : (
+            <Button variant="primary" disabled={!targetIp || hw.busy || hw.connected} onClick={() => void hw.connectNet(targetIp).catch(() => {})} testId="connect-wifi">
+              <Plug size={13} /> Connect over Wi-Fi
+            </Button>
+          )}
+        </div>
+        {hw.mode === 'net' && <p className="text-[11px] text-emerald-300">Connected over Wi-Fi to {hw.info?.ip ?? targetIp}.</p>}
+        {hw.error && hw.mode !== 'usb' && !hw.connected && <p className="text-[11px] text-rose-300">{hw.error}</p>}
+      </Section>
+
+      <Section title="USB cable (only for setting up Wi-Fi the first time)">
         {!supported && <p className="text-[11px] text-amber-200">This browser has no Web Serial. Use Chrome or Edge to connect; downloads below still work.</p>}
         <div className="flex flex-wrap gap-1">
           {!hw.connected ? (
@@ -55,7 +86,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
             </Button>
           ) : (
             <>
-              <Button onClick={() => void hw.disconnect()} disabled={hw.busy}>
+              <Button onClick={() => void hw.disconnect()} disabled={hw.busy || hw.mode === 'net'}>
                 <PlugZap size={13} /> Disconnect
               </Button>
               <Button onClick={() => void hw.refreshInfo()} disabled={hw.busy || hw.streaming}>
@@ -67,11 +98,11 @@ export function HardwarePanel({ model }: { model: SignModel }) {
             <Wrench size={13} /> Hardware setup
           </Button>
         </div>
-        {!hw.connected && <DriverHelp />}
+        {!hw.connected && <details className="text-[11px] text-zinc-500"><summary>USB driver help</summary><DriverHelp /></details>}
         {hw.connected && (
           <div className="rounded bg-zinc-900 p-2 text-[11px] leading-relaxed text-zinc-300">
             <div>
-              {hw.baud} baud · WLED {hw.info?.ver ?? '?'} {hw.info?.name ? `· ${hw.info.name}` : ''}
+              {hw.mode === 'net' ? 'Wi-Fi' : `${hw.baud} baud`} · WLED {hw.info?.ver ?? '?'} {hw.info?.name ? `· ${hw.info.name}` : ''}
             </div>
             <div>
               Controller LEDs: <b>{deviceCount ?? '?'}</b> · project LEDs: <b>{model.map.total}</b> · max segments: {hw.info?.leds?.maxseg ?? '?'}
@@ -170,7 +201,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
           </p>
         )}
         {!hw.streaming ? (
-          <Button variant="primary" disabled={!hw.connected || hw.busy} onClick={() => void hw.startStream(model.map.total, Math.max(1, Math.min(fps, Math.floor(hw.baud / 10 * 0.9 / (model.map.total * 3 + 5)))), undefined, { escalate: false })}>
+          <Button variant="primary" disabled={!hw.connected || hw.busy} onClick={() => void hw.startStream(model.map.total, Math.max(1, Math.min(fps, Math.floor(bytesPerSec * 0.9 / (model.map.total * 3 + 5)))), undefined, { escalate: false })}>
             <Radio size={13} /> Start live stream
           </Button>
         ) : (

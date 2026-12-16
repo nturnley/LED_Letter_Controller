@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import dgram from 'node:dgram';
 
 const home = mkdtempSync(join(tmpdir(), 'bridge-test-'));
 const PORT = 8799;
@@ -126,8 +127,8 @@ try {
   r = await call('device', { action: 'set_boot', ps: 5 });
   check('set_boot reports a rejected write', /cfg write failed/.test(r.error ?? ''), r.error ?? '');
   rejectCfg = false;
-  const page = (origin, body, method = 'POST') => new Promise((resolve) => {
-    const rq = http.request({ host: '127.0.0.1', port: PORT, path: '/app/boot-preset', method, headers: { origin, 'content-type': 'application/json' } }, (rs) => { let t = ''; rs.on('data', (c) => (t += c)); rs.on('end', () => resolve({ code: rs.statusCode, headers: rs.headers, body: t })); });
+  const page = (origin, body, method = 'POST', path = '/app/boot-preset') => new Promise((resolve) => {
+    const rq = http.request({ host: '127.0.0.1', port: PORT, path, method, headers: { origin, 'content-type': 'application/json' } }, (rs) => { let t = ''; rs.on('data', (c) => (t += c)); rs.on('end', () => resolve({ code: rs.statusCode, headers: rs.headers, body: t })); });
     rq.end(body);
   });
   cfgDef = { ps: 0, on: true };
@@ -164,6 +165,57 @@ try {
   check('wiring: a layout with a gap is refused', /follows the previous output/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'push_presets', presets: show, wiring: { outputs: [{ pin: 16, start: 0, len: 5000 }] } });
   check('wiring: an absurd length is refused', !!r.error, r.error ?? '');
+  // ---- Wi-Fi link: proxy + DDP streaming
+  const proxy = async (b, origin = 'http://localhost:5173') => page(origin, JSON.stringify(b), 'POST', '/app/wled');
+  let pr2 = await proxy({ ip: wledAddr, path: '/json/info' });
+  check('proxy: GET /json/info reaches the controller', JSON.parse(pr2.body).result?.uptime !== undefined, pr2.body.slice(0, 120));
+  pr2 = await proxy({ ip: wledAddr, path: '/json/cfg' });
+  check('proxy: /json/cfg (Wi-Fi settings) is NOT reachable', /not allowed/.test(JSON.parse(pr2.body).error ?? ''), pr2.body.slice(0, 120));
+  pr2 = await proxy({ ip: wledAddr, path: '/json/info', method: 'POST', body: {} });
+  check('proxy: POST /json/info refused', /method not allowed/.test(JSON.parse(pr2.body).error ?? ''));
+  pr2 = await proxy({ ip: '8.8.8.8', path: '/json/info' });
+  check('proxy: public address refused', /LAN IP/.test(JSON.parse(pr2.body).error ?? ''));
+  pr2 = await proxy({ ip: wledAddr, path: '/json/info' }, 'https://evil.example');
+  check('proxy: foreign website refused', pr2.code === 403);
+  const udp = dgram.createSocket('udp4');
+  const got = [];
+  udp.on('message', (m) => got.push(Buffer.from(m)));
+  await new Promise((r2) => udp.bind(0, '127.0.0.1', r2));
+  const sws = new WebSocket(`ws://127.0.0.1:${PORT}/stream`, { headers: { origin: 'http://localhost:5173' } });
+  await new Promise((r2) => sws.on('open', r2));
+  const replies = [];
+  sws.on('message', (d) => replies.push(JSON.parse(String(d))));
+  sws.send(Buffer.alloc(30)); // frame before hello is ignored
+  sws.send(JSON.stringify({ ip: '127.0.0.1', port: udp.address().port }));
+  await new Promise((r2) => setTimeout(r2, 200));
+  check('stream: bridge says ready after hello', replies.some((m) => m.ready === true), JSON.stringify(replies));
+  const frame = Buffer.alloc(540 * 3);
+  for (let i = 0; i < frame.length; i++) frame[i] = i % 251;
+  sws.send(frame);
+  await new Promise((r2) => setTimeout(r2, 300));
+  check('stream: a 540-pixel frame becomes two DDP packets (1440 + 180 bytes)', got.length === 2 && got[0].length === 10 + 1440 && got[1].length === 10 + 180, got.map((g) => g.length).join(','));
+  check('stream: DDP header is version 1, push only on the last packet', (got[0][0] === 0x40) && (got[1][0] === 0x41), got.map((g) => g[0].toString(16)).join(','));
+  check('stream: offsets and lengths are right', got[0].readUInt32BE(4) === 0 && got[0].readUInt16BE(8) === 1440 && got[1].readUInt32BE(4) === 1440 && got[1].readUInt16BE(8) === 180);
+  check('stream: pixel data arrives byte for byte', Buffer.concat([got[0].subarray(10), got[1].subarray(10)]).equals(frame));
+  check('stream: both packets share a sequence number', got[0][1] === got[1][1] && got[0][1] >= 1 && got[0][1] <= 15);
+  const before = got.length;
+  sws.send(Buffer.alloc(31)); // not a multiple of 3
+  sws.send(Buffer.alloc(13000)); // too large for the socket limit: connection is closed by the server
+  await new Promise((r2) => setTimeout(r2, 300));
+  check('stream: bad frames are ignored (bad length / oversized)', got.length === before);
+  sws.close();
+  const sws2 = new WebSocket(`ws://127.0.0.1:${PORT}/stream`, { headers: { origin: 'https://evil.example' } });
+  const refused = await new Promise((r2) => { sws2.on('open', () => r2(false)); sws2.on('error', () => r2(true)); sws2.on('unexpected-response', () => r2(true)); });
+  check('stream: a foreign website cannot open the stream', refused);
+  const sws3 = new WebSocket(`ws://127.0.0.1:${PORT}/stream`, { headers: { origin: 'http://localhost:5173' } });
+  await new Promise((r2) => sws3.on('open', r2));
+  const rep3 = [];
+  sws3.on('message', (d) => rep3.push(JSON.parse(String(d))));
+  sws3.send(JSON.stringify({ ip: '8.8.8.8' }));
+  await new Promise((r2) => setTimeout(r2, 200));
+  check('stream: a public address is refused', rep3.some((m) => /LAN IP/.test(m.error ?? '')), JSON.stringify(rep3));
+  sws3.close();
+  udp.close();
   ws.send(JSON.stringify({ hello: { page: 'x' } }));
   ws.send(JSON.stringify({ activity: { at: new Date().toISOString(), ms: 1234, kind: 'click', text: 'Start streaming (test/panel)' } }));
   ws.send(JSON.stringify({ activity: { at: new Date().toISOString(), ms: 2000, kind: 'hardware', text: 'CONTROLLER RESTARTED (uptime went 90s → 3s)' } }));

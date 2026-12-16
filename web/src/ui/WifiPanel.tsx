@@ -68,7 +68,7 @@ export function WifiPanel() {
   return (
     <Section title="Wi-Fi on the controller">
       <div data-testid="wifi" className="space-y-2">
-      {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB first. The network is sent through the cable, so the controller does not need to be on Wi-Fi yet.</p>}
+      {!hw.connected && <p className="text-[11px] text-zinc-500">Only needed to give the controller a new Wi-Fi network: plug it in over USB (Hardware tab → USB cable) once. Normal use needs no cable.</p>}
       {hw.connected && (
         <p className="text-[11px] text-zinc-400">
           {knownIp ? (

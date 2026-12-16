@@ -1,7 +1,7 @@
 // End-to-end: real built app in headless Chromium + real bridge daemon, driven through the bridge like Claude does.
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const { spawn } = require('child_process');
-const fs = require('fs'), os = require('os'), path = require('path');
+const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), dgram = require('dgram');
 const BPORT = 8798, WPORT = 4399;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-'));
 let fail = 0;
@@ -9,7 +9,22 @@ const check = (n, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const web = spawn('npx', ['vite', 'preview', '--port', String(WPORT), '--strictPort'], { cwd: path.join(__dirname, '../../web'), stdio: 'ignore' });
-  const bridge = spawn('node', ['bridge.js', 'serve'], { cwd: path.join(__dirname, '../mcp-bridge'), env: { ...process.env, HOME: home, LED_BRIDGE_PORT: String(BPORT), LED_BRIDGE_ORIGINS: `http://localhost:${WPORT}` }, stdio: 'ignore' });
+  // A fake WLED: HTTP for /json/state and /json/info, UDP for DDP.
+  const posted = []; const ddp = [];
+  const fakeHttp = http.createServer((rq, rs) => {
+    let b = ''; rq.on('data', (c) => (b += c)); rq.on('end', () => {
+      if (rq.method === 'POST') posted.push(b);
+      rs.setHeader('content-type', 'application/json');
+      if (rq.url === '/json/info') return rs.end(JSON.stringify({ ver: '0.15.4', name: 'FakeWLED', ip: '10.9.9.9', uptime: 100, freeheap: 100000, live: ddp.length > 0, leds: { count: 540, maxseg: 32, pwr: 100, maxpwr: 850 }, wifi: { signal: 80 } }));
+      if (rq.url === '/json/state') return rs.end(rq.method === 'POST' ? '{"success":true}' : JSON.stringify({ on: true, bri: 128 }));
+      rs.statusCode = 404; rs.end('{}');
+    });
+  });
+  await new Promise((r) => fakeHttp.listen(0, '127.0.0.1', r));
+  const fakeUdp = dgram.createSocket('udp4');
+  fakeUdp.on('message', (m) => ddp.push(Buffer.from(m)));
+  await new Promise((r) => fakeUdp.bind(0, '127.0.0.1', r));
+  const bridge = spawn('node', ['bridge.js', 'serve'], { cwd: path.join(__dirname, '../mcp-bridge'), env: { ...process.env, HOME: home, LED_BRIDGE_PORT: String(BPORT), LED_BRIDGE_ORIGINS: `http://localhost:${WPORT}`, LED_BRIDGE_TEST_LOOPBACK: '1', LED_BRIDGE_TEST_HTTP: `127.0.0.1:${fakeHttp.address().port}`, LED_BRIDGE_TEST_UDP: String(fakeUdp.address().port) }, stdio: 'ignore' });
   await sleep(2500);
   const token = fs.readFileSync(path.join(home, '.led-letter-bridge-token'), 'utf8').trim();
   const call = async (method, params = {}) => (await fetch(`http://127.0.0.1:${BPORT}/call`, { method: 'POST', headers: { 'x-bridge-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ method, params }) })).json();
@@ -113,9 +128,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // ---- remembered controller address (cookie)
     st = (await call('get_state')).result;
     check('no controller remembered at first', st.savedController === null);
-    await ctx.addCookies([{ name: 'led_controller', value: encodeURIComponent(JSON.stringify({ ip: '192.168.10.42', name: 'WLED-Gledopto', at: 'x' })), url: `http://localhost:${WPORT}/` }]);
+    await ctx.addCookies([{ name: 'led_controller', value: encodeURIComponent(JSON.stringify({ ip: '10.9.9.9', name: 'WLED-Gledopto', at: 'x' })), url: `http://localhost:${WPORT}/` }]);
     st = (await open()).result;
-    check('the cookie is read on load', st.savedController?.ip === '192.168.10.42', JSON.stringify(st.savedController));
+    check('the cookie is read on load', st.savedController?.ip === '10.9.9.9', JSON.stringify(st.savedController));
     check('auto-connect ran and reported', ['none', 'usb', 'wifi'].includes(st.autoConnect.auto), JSON.stringify(st.autoConnect));
     await ctx.clearCookies();
     await ctx.addCookies([{ name: 'led_controller', value: encodeURIComponent(JSON.stringify({ ip: '8.8.8.8' })), url: `http://localhost:${WPORT}/` }]);
@@ -132,6 +147,36 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = await call('clear_errors');
     r = await call('get_errors');
     check('errors can be cleared', (r.result ?? []).length === 0);
+
+    // ---- Wi-Fi link (no USB at all)
+    await call('set_tab', { tab: 'hardware' });
+    st = (await call('get_state')).result;
+    check('the page never opens USB by itself', st.serial.open === false && st.serial.mode !== 'usb', JSON.stringify(st.serial));
+    await page.getByLabel('Controller address').fill('10.9.9.9');
+    await page.getByTestId('connect-wifi').click();
+    for (let i = 0; i < 20; i++) { st = (await call('get_state')).result; if (st.serial.connected) break; await sleep(250); }
+    check('Connect over Wi-Fi works through the bridge', st.serial.connected === true && st.serial.mode === 'net', JSON.stringify(st.serial));
+    check('controller info arrives over Wi-Fi', st.controller?.name === 'FakeWLED' && st.controller.leds.count === 540, JSON.stringify(st.controller).slice(0, 120));
+    await call('set_tab', { tab: 'studio' });
+    check('Push show is enabled when connected over Wi-Fi', await page.getByRole('button', { name: 'Push show to controller' }).isEnabled());
+    await call('set_tab', { tab: 'test' });
+    await call('test_run', { letters: ['0-3'], pattern: 'solid', params: { color: [10, 200, 30], master: 1 }, start: true });
+    await sleep(1500);
+    st = (await call('get_state')).result;
+    check('streaming over Wi-Fi is on', st.serial.streaming === true && st.stream.sent > 5, JSON.stringify(st.stream));
+    const frames = []; let cur = [];
+    for (const p of ddp) { cur.push(p); if (p[0] & 1) { frames.push(Buffer.concat(cur.map((q) => q.subarray(10)))); cur = []; } }
+    const last = frames[frames.length - 1];
+    check('DDP frames arrive at the controller', frames.length > 5, `${frames.length} frames`);
+    check('the frame spans pixel 0 to the end of the picked letter (174 pixels)', last && last.length === 174 * 3, `${last?.length}`);
+    const px = (i) => [last[i * 3], last[i * 3 + 1], last[i * 3 + 2]].join(',');
+    check('the picked letter lights at ITS pixels (133-173) and everything before is dark', px(133) === '10,200,30' && px(173) === '10,200,30' && px(132) === '0,0,0' && px(0) === '0,0,0', `${px(0)} ${px(132)} ${px(133)} ${px(173)}`);
+    await call('test_stop');
+    await call('serial_disconnect');
+    st = (await call('get_state')).result;
+    check('disconnect returns to not connected', st.serial.connected === false);
+    await page.reload(); await sleep(1500);
+    await page.evaluate(() => localStorage.setItem('x', '1'));
 
     // ---- activity diary
     r = await call('get_activity', { limit: 1500 });
@@ -166,7 +211,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('script ran to the end', false, e.message);
   } finally {
     await page.screenshot({ path: os.tmpdir() + '/led-e2e-final.png' }).catch(() => {});
-    await browser.close(); web.kill(); bridge.kill();
+    await browser.close(); web.kill(); bridge.kill(); fakeHttp.close(); fakeUdp.close();
   }
   console.log(fail ? `\n${fail} FAILED` : '\nall passed');
   process.exit(fail ? 1 : 0);

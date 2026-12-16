@@ -318,7 +318,7 @@ export class Tpm2Streamer {
   startedAt = 0;
 
   constructor(
-    private serial: WebSerialManager,
+    private serial: { writeBytes(b: Uint8Array): Promise<void>; framed?: boolean },
     private getFrame: () => Uint8Array,
     private onError: (e: unknown) => void,
   ) {}
@@ -336,7 +336,8 @@ export class Tpm2Streamer {
         return;
       }
       const frame = this.getFrame();
-      this.packet = tpm2Packet(frame, this.packet ?? undefined);
+      // USB wraps the frame as tpm2; the Wi-Fi link sends it plain and the bridge turns it into DDP.
+      this.packet = this.serial.framed === false ? frame : tpm2Packet(frame, this.packet ?? undefined);
       this.busy = true;
       const began = performance.now();
       const bytes = this.packet.length;

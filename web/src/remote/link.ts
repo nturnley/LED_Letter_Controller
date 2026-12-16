@@ -65,7 +65,7 @@ function stateSnapshot() {
   const info = hw.info;
   return {
     app: { tab: studio.panel, signLetters: modelRef?.layout.letters.length, signLeds: modelRef?.map.total, steps: studio.project.choreo.steps.map((x) => x.name) },
-    serial: { supported: 'serial' in navigator, connected: hw.connected, open: serial.isOpen, baud: hw.baud, streaming: hw.streaming, busy: hw.busy, error: hw.error },
+    serial: { supported: 'serial' in navigator, connected: hw.connected, mode: hw.mode, open: serial.isOpen, baud: hw.baud, streaming: hw.streaming, busy: hw.busy, error: hw.error },
     controller: info
       ? {
           ...pick(info, ['ver', 'name', 'ip', 'uptime', 'freeheap', 'live', 'lm', 'arch']),
@@ -129,6 +129,12 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
   },
   async serial_connect() {
     await useHardware.getState().reconnect();
+    return stateSnapshot().serial;
+  },
+  async net_connect(p) {
+    const ip = typeof p.ip === 'string' && p.ip ? p.ip : useControllerLink.getState().remembered?.ip;
+    if (!ip) throw new Error('no controller address known: pass ip');
+    await useHardware.getState().connectNet(ip);
     return stateSnapshot().serial;
   },
   async serial_disconnect() {

@@ -294,6 +294,84 @@ export async function pushPresets(ip, presets, boot, fetchFn = fetch, wiring) {
   return out;
 }
 
+// --------------------------------------------------------------------------------------- Wi-Fi link (no USB)
+// The browser cannot send UDP or call a plain-http LAN address from an https page, so this bridge does both on its behalf:
+//  - /stream (WebSocket): the page sends raw RGB frames, the bridge forwards them as DDP packets (UDP 4048) which WLED plays live.
+//  - /app/wled (POST): a narrow proxy for the controller's /json/state and /json/info.
+import dgram from 'node:dgram';
+export const DDP_PORT = 4048;
+const DDP_CHUNK = 1440; // bytes of pixel data per packet (480 pixels)
+/** Split one RGB frame into DDP packets. The last carries the PUSH flag so the controller shows the frame all at once. */
+export function ddpPackets(frame, seq = 1) {
+  const out = [];
+  for (let off = 0; off < frame.length || (off === 0 && frame.length === 0); off += DDP_CHUNK) {
+    const len = Math.min(DDP_CHUNK, frame.length - off);
+    const last = off + len >= frame.length;
+    const h = Buffer.alloc(10 + len);
+    h[0] = 0x40 | (last ? 0x01 : 0); // version 1, push on the last packet
+    h[1] = seq & 0x0f || 1;
+    h[2] = 0x00; // data type: undefined (RGB)
+    h[3] = 0x01; // destination id
+    h.writeUInt32BE(off, 4);
+    h.writeUInt16BE(len, 8);
+    Buffer.from(frame.buffer, frame.byteOffset + off, len).copy(h, 10);
+    out.push(h);
+    if (last) break;
+  }
+  return out;
+}
+/** Tests only: pretend 10.9.9.9 is a fake controller on loopback (HTTP host:port and UDP port come from the environment). */
+const TEST_IP = '10.9.9.9';
+const testMode = () => process.env.LED_BRIDGE_TEST_LOOPBACK === '1' && !!process.env.LED_BRIDGE_TEST_HTTP;
+const WLED_PATHS = new Set(['/json/state', '/json/info']);
+/** Forward a small request to the controller. Only /json/state (GET, POST) and /json/info (GET) on a LAN address. */
+export async function wledProxy({ ip, method = 'GET', path, body }, fetchFn = fetch) {
+  if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
+  if (!WLED_PATHS.has(path)) throw new Error('path not allowed');
+  if (method !== 'GET' && !(method === 'POST' && path === '/json/state')) throw new Error('method not allowed');
+  const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+  if (text && text.length > 20000) throw new Error('request too large');
+  const host = testMode() && ip === TEST_IP ? process.env.LED_BRIDGE_TEST_HTTP : ip;
+  const r = await fetchFn(`http://${host}${path}`, { method, headers: text ? { 'content-type': 'application/json' } : undefined, body: text, signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error(`controller answered HTTP ${r.status}`);
+  return r.json();
+}
+/** One streaming session: frames in, DDP out. Rate-limited, size-limited, LAN-only. */
+export function makeStreamSession(send, opts = {}) {
+  const sock = dgram.createSocket('udp4');
+  sock.on('error', () => {});
+  let ip = null;
+  let port = DDP_PORT;
+  let seq = 0;
+  let frames = 0;
+  let last = 0;
+  const minGap = 1000 / (opts.maxFps ?? 60);
+  return {
+    hello(m) {
+      if (!isPrivate(m?.ip)) throw new Error("need the controller's LAN IP");
+      ip = m.ip;
+      if (process.env.LED_BRIDGE_TEST_LOOPBACK === '1' && Number.isInteger(m.port)) port = m.port;
+      if (testMode() && ip === TEST_IP) {
+        ip = '127.0.0.1';
+        port = Number(process.env.LED_BRIDGE_TEST_UDP) || port;
+      }
+    },
+    frame(buf) {
+      if (!ip) return false;
+      if (buf.length === 0 || buf.length > 4000 * 3 || buf.length % 3) return false;
+      const now = Date.now();
+      if (now - last < minGap * 0.8) return false;
+      last = now;
+      seq = (seq % 15) + 1;
+      for (const p of ddpPackets(new Uint8Array(buf.buffer, buf.byteOffset, buf.length), seq)) sock.send(p, port, ip);
+      frames++;
+      return true;
+    },
+    get frames() { return frames; },
+    close() { try { sock.close(); } catch { /* already closed */ } },
+  };
+}
+
 // --------------------------------------------------------------------------------------- activity diary
 // Every click, setting change and controller event the page reports lands here, in a file that survives a crashed or frozen tab.
 const ACTIVITY_FILE = join(homedir(), '.led-letter-activity.log');
@@ -350,7 +428,7 @@ async function serve() {
       res.end(JSON.stringify(body));
     };
     // The one thing a page may ask directly: set the boot preset. Only from an allowlisted origin, only on a LAN address.
-    if (req.url === '/app/boot-preset' || req.url === '/app/push-presets') {
+    if (req.url === '/app/boot-preset' || req.url === '/app/push-presets' || req.url === '/app/wled') {
       const origin = req.headers.origin ?? '';
       if (!ORIGINS.has(origin)) return send(403, { error: 'origin not allowed' });
       const cors = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-allow-private-network': 'true', vary: 'origin' };
@@ -358,12 +436,12 @@ async function serve() {
       if (req.method !== 'POST') { res.writeHead(405, cors); return res.end(); }
       let raw = '';
       const big = req.url === '/app/push-presets';
-      req.on('data', (c) => { raw += c; if (raw.length > (big ? 700000 : 2000)) req.destroy(); });
+      req.on('data', (c) => { raw += c; if (raw.length > (big ? 700000 : req.url === '/app/wled' ? 30000 : 2000)) req.destroy(); });
       req.on('end', async () => {
         let out;
         try {
           const b = JSON.parse(raw);
-          out = { code: 200, body: { result: big ? await pushPresets(String(b.ip), b.presets, b.boot, fetch, b.wiring) : await setBootPreset(String(b.ip), Number(b.ps)) } };
+          out = { code: 200, body: { result: req.url === '/app/wled' ? await wledProxy({ ip: String(b.ip), method: b.method, path: b.path, body: b.body }) : big ? await pushPresets(String(b.ip), b.presets, b.boot, fetch, b.wiring) : await setBootPreset(String(b.ip), Number(b.ps)) } };
         } catch (e) {
           out = { code: 200, body: { error: e instanceof Error ? e.message : String(e) } };
         }
@@ -395,11 +473,30 @@ async function serve() {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4e6 });
+  const streamWss = new WebSocketServer({ noServer: true, maxPayload: 13000 });
+  streamWss.on('connection', (ws) => {
+    const sess = makeStreamSession();
+    let ready = false;
+    const stats = setInterval(() => { if (ws.readyState === 1 && ready) ws.send(JSON.stringify({ frames: sess.frames })); }, 1000);
+    ws.on('message', (data, isBinary) => {
+      try {
+        if (!isBinary) {
+          sess.hello(JSON.parse(String(data)));
+          ready = true;
+          ws.send(JSON.stringify({ ready: true }));
+        } else sess.frame(Buffer.isBuffer(data) ? data : Buffer.concat(data));
+      } catch (e) {
+        ws.send(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
+      }
+    });
+    ws.on('close', () => { clearInterval(stats); sess.close(); });
+  });
   server.on('upgrade', (req, socket, head) => {
     if (!ORIGINS.has(req.headers.origin ?? '')) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       return socket.destroy();
     }
+    if (req.url === '/stream') return streamWss.handleUpgrade(req, socket, head, (ws) => streamWss.emit('connection', ws, req));
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   wss.on('connection', (ws, req) => {
@@ -540,6 +637,7 @@ async function mcp() {
   tool('push_show', 'Do what the big Push show button does: save every preset and the playlist to the controller memory over USB, start it, and set it as the boot preset so it plays after a power cycle (verified by read-back).', {}, 'push_and_boot');
   server.tool('app_activity', 'The diary of what the user did in the app (clicks, tab changes, Test-tab settings, pushes) and what the app and controller did in response (stream start/stop, controller restarts, errors), with a heartbeat every 10 s. Read this when something crashed to see exactly what led up to it. Kept in a file, so it works even when the page has frozen or reloaded. Lines marked PREVIOUS SESSION DID NOT END CLEANLY mean the page died there.', { lines: z.number().int().min(1).max(1500).optional(), sinceMinutes: z.number().min(1).max(1440).optional() }, async (a) => run('activity_tail', a));
   tool('app_activity_clear', 'Clear the activity diary in the page (the file on disk keeps its history).', {}, 'clear_activity');
+  tool('net_connect', 'Connect the app to the controller over Wi-Fi through the bridge (no USB). Uses the remembered address unless ip is given.', { ip: z.string().optional() }, 'net_connect');
   tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
   tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');
   tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');

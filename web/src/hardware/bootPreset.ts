@@ -6,7 +6,7 @@ export interface BootResult {
   message: string;
 }
 
-function bridgePort(): number {
+export function bridgePort(): number {
   const p = Number(typeof localStorage !== 'undefined' ? localStorage.getItem('led-letter-studio:bridge-port') : 0);
   return Number.isInteger(p) && p >= 1024 && p <= 65535 ? p : 8765;
 }

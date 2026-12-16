@@ -112,8 +112,10 @@ export function Button({
   disabled,
   title,
   className = '',
+  testId,
 }: {
   children: ReactNode;
+  testId?: string;
   onClick?: () => void;
   variant?: 'default' | 'primary' | 'danger' | 'ghost';
   disabled?: boolean;
@@ -131,6 +133,7 @@ export function Button({
       type="button"
       title={title}
       disabled={disabled}
+      data-testid={testId}
       onClick={onClick}
       className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${styles} ${className}`}
     >

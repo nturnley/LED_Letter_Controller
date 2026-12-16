@@ -4,9 +4,21 @@ import { runQueue, type QueueItem } from './commandQueue';
 import { HealthTracker, type HealthSample, type HealthStatus } from './health';
 import { tpm2Packet } from './tpm2';
 import { isPrivateIp, rememberController } from '../state/deviceMemory';
+import { net } from './netLink';
 import { preferredBaud, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
 
 export const serial = new WebSerialManager();
+
+type Link = 'usb' | 'net';
+let linkMode: Link = 'usb';
+/** The active way to reach the controller: the USB port or the Wi-Fi link through the bridge. */
+function tx() {
+  return linkMode === 'net' ? net : serial;
+}
+/** Bytes per second the active link can carry (USB is limited by its baud; Wi-Fi is not the bottleneck). */
+export function linkBytesPerSec(): number {
+  return linkMode === 'net' ? 400_000 : serial.baud / 10;
+}
 
 let streamer: Tpm2Streamer | null = null;
 let pushAbort: AbortController | null = null;
@@ -22,6 +34,8 @@ let streamGetFrame: (() => Uint8Array) | null = null;
 
 interface HardwareState {
   connected: boolean;
+  /** How the app reaches the controller: Wi-Fi (through the bridge) or USB. */
+  mode: Link | null;
   busy: boolean;
   baud: number;
   info: WledInfo | null;
@@ -42,6 +56,8 @@ interface HardwareState {
   recover(): Promise<void>;
 
   connect(): Promise<void>;
+  /** Reach the controller over Wi-Fi through the local bridge (no USB). */
+  connectNet(ip: string): Promise<void>;
   /** Reopen the already-granted port without a click (used by the remote link). */
   reconnect(): Promise<void>;
   disconnect(): Promise<void>;
@@ -111,8 +127,10 @@ export const useHardware = create<HardwareState>()((set, get) => {
       if (ev.kind === 'recovered') log('Controller is responding again');
     }
     publishHealth();
-    if (tracker.needsRecovery() && get().autoRecover && tracker.canAttemptRecovery(Date.now())) await get().recover();
-    else if (tracker.needsRecovery() && !tracker.canAttemptRecovery(Date.now())) {
+    if (linkMode === 'net') {
+      if (tracker.needsRecovery()) set({ error: 'The controller is not answering over Wi-Fi. Check its power and that the bridge is running.' });
+    } else if (tracker.needsRecovery() && get().autoRecover && tracker.canAttemptRecovery(Date.now())) await get().recover();
+    else if (linkMode === 'usb' && tracker.needsRecovery() && !tracker.canAttemptRecovery(Date.now())) {
       set({ error: 'The controller keeps hanging and automatic recovery gave up. Power-cycle it (unplug USB and power for 10 s), check the supply, then Connect again.' });
     }
   };
@@ -138,7 +156,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
   serial.onEnd = (why) => log(`! serial read ended: ${why}`);
   if (serialSupported()) {
     navigator.serial.addEventListener('disconnect', (e) => {
-      if ((e.target as SerialPort | null) !== serial.port || !get().connected) return;
+      if ((e.target as SerialPort | null) !== serial.port || !get().connected || linkMode !== 'usb') return;
       streamer?.stop();
       streamer = null;
       lastStream = null;
@@ -151,6 +169,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
 
   return {
     connected: false,
+    mode: null,
     busy: false,
     baud: preferredBaud(),
     info: null,
@@ -167,7 +186,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
     setAutoRecover: (v) => set({ autoRecover: v }),
     probeNow: () => runProbe(),
     async recover() {
-      if (recovering || !get().connected) return;
+      if (recovering || !get().connected || linkMode !== 'usb') return;
       recovering = true;
       tracker.noteRecoveryAttempt(Date.now());
       const resume = streamer?.running ? lastStream : null;
@@ -207,7 +226,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
       set({ busy: true, error: null });
       try {
         await serial.requestAndOpen();
-        set({ connected: true, baud: serial.baud });
+        linkMode = 'usb';
+        set({ connected: true, mode: 'usb', baud: serial.baud });
         log(`Port open at ${serial.baud} baud`);
         await get().refreshInfo();
         startHealth();
@@ -218,12 +238,33 @@ export const useHardware = create<HardwareState>()((set, get) => {
       }
     },
 
+    async connectNet(ip) {
+      if (get().connected && linkMode === 'net' && net.ip === ip) return;
+      set({ busy: true, error: null });
+      try {
+        if (get().connected && linkMode === 'usb') await get().disconnect();
+        const info = await net.open(ip);
+        linkMode = 'net';
+        set({ connected: true, mode: 'net', baud: 0, info });
+        log(`Connected over Wi-Fi to ${ip} (through the local bridge)`);
+        await get().refreshInfo();
+        startHealth();
+      } catch (e) {
+        set({ error: errText(e) });
+        log(`! ${errText(e)}`);
+        throw e;
+      } finally {
+        set({ busy: false });
+      }
+    },
+
     async reconnect() {
-      if (get().connected && serial.isOpen) return;
+      if (get().connected && tx().isOpen) return;
       set({ busy: true, error: null });
       try {
         await serial.openGranted();
-        set({ connected: true, baud: serial.baud });
+        linkMode = 'usb';
+        set({ connected: true, mode: 'usb', baud: serial.baud });
         log(`Port reopened at ${serial.baud} baud`);
         await get().refreshInfo();
         startHealth();
@@ -237,16 +278,17 @@ export const useHardware = create<HardwareState>()((set, get) => {
 
     async disconnect() {
       if (get().streaming) await get().stopStream();
-      await serial.forget();
+      if (linkMode === 'net') net.close();
+      else await serial.forget();
       lastStream = null;
       stopHealth();
-      set({ connected: false, info: null, state: null });
+      set({ connected: false, mode: null, info: null, state: null });
       log('Disconnected');
     },
 
     async refreshInfo() {
       try {
-        const reply = await serial.fetchStateInfo();
+        const reply = await tx().fetchStateInfo();
         set({ info: reply.info ?? null, state: reply.state ?? null, error: null });
         noteInfo(reply.info);
         log(`WLED ${reply.info?.ver ?? '?'} · ${reply.info?.leds?.count ?? '?'} LEDs · max ${reply.info?.leds?.maxseg ?? '?'} segments`);
@@ -261,7 +303,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       pushAbort = new AbortController();
       set({ busy: true, error: null, progress: { done: 0, total: items.length, label: 'Starting' } });
       try {
-        await runQueue(serial, items, {
+        await runQueue(tx(), items, {
           flashSettleMs: get().flashSettleMs,
           lineGapMs: 25,
           signal: pushAbort.signal,
@@ -287,7 +329,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
     },
 
     async sendLine(line) {
-      await serial.writeLine(line);
+      await tx().writeLine(line);
       log(`> ${line.trim().slice(0, 160)}`);
     },
 
@@ -299,7 +341,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       }
       try {
         if (!opts?.quiet) log(`> ${line.trim().slice(0, 160)}`);
-        return await serial.requestJson(line.endsWith('\n') ? line : `${line}\n`, 3000);
+        return await tx().requestJson(line.endsWith('\n') ? line : `${line}\n`, 3000);
       } finally {
         if (resume && streamer) streamer.start(streamFps);
       }
@@ -321,7 +363,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
     },
 
     async sendFrame(rgb) {
-      await serial.writeBytes(tpm2Packet(rgb));
+      if (linkMode === 'net') await net.writeBytes(rgb);
+      else await serial.writeBytes(tpm2Packet(rgb));
     },
 
     async startStream(leds, fps, getFrame, opts) {
@@ -330,12 +373,12 @@ export const useHardware = create<HardwareState>()((set, get) => {
       try {
         // Never switch baud while streaming: reopening the port resets most ESP32 boards and kills the stream.
         // Fast signs use a faster controller serial speed (hw.baud) chosen up front instead.
-        set({ baud: serial.baud });
+        set({ baud: linkMode === 'usb' ? serial.baud : 0 });
         streamFps = fps;
         streamGetFrame = getFrame ?? null;
         lastStream = { leds, fps, getFrame, opts };
         streamer = new Tpm2Streamer(
-          serial,
+          tx(),
           () => (streamGetFrame ? streamGetFrame() : engine.frame),
           (e) => {
             set({ streaming: false, error: errText(e) });
@@ -344,7 +387,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
         );
         streamer.start(fps);
         set({ streaming: true });
-        log(`Streaming tpm2 at ${fps} fps, ${leds} LEDs`);
+        log(`Streaming ${linkMode === 'net' ? 'over Wi-Fi (DDP)' : 'tpm2 over USB'} at ${fps} fps, ${leds} LEDs`);
         let lastSent = 0;
         let lastAt = performance.now();
         const tick = setInterval(() => {
@@ -384,7 +427,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       } catch (e) {
         set({ error: errText(e) });
       } finally {
-        set({ streaming: false, busy: false, baud: serial.baud });
+        set({ streaming: false, busy: false, baud: linkMode === 'usb' ? serial.baud : 0 });
       }
     },
 
