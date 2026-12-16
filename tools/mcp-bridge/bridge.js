@@ -110,10 +110,22 @@ async function deviceOp(params, call) {
     for (const spec of bundle.patterns ?? []) await call('pattern_define', { spec, select: false }, 8000);
     return { loaded: true, savedAt: bundle.savedAt, patterns: (bundle.patterns ?? []).length };
   }
+  if (action === 'set_baud') {
+    // The controller's own USB serial speed (WLED hw.baud, stored /100). Takes effect after a reboot.
+    const baud = Number(params.baud);
+    if (![115200, 230400, 460800, 921600].includes(baud)) throw new Error('baud must be 115200, 230400, 460800 or 921600');
+    await deviceOp({ action: 'backup', ip }, call);
+    const r = await fetch(`${base}/json/cfg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hw: { baud: baud / 100 } }), signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`cfg write failed: HTTP ${r.status}`);
+    const back = JSON.parse(await get('cfg.json'));
+    if (back.hw?.baud !== baud / 100) throw new Error(`controller reports hw.baud ${back.hw?.baud}, expected ${baud / 100}`);
+    await fetch(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"rb":true}', signal: AbortSignal.timeout(5000) }).catch(() => {});
+    return { baud, rebooting: true };
+  }
   if (action === 'files') {
     return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
   }
-  throw new Error('action must be backup, save_project, load_project or files');
+  throw new Error('action must be backup, save_project, load_project, set_baud or files');
 }
 
 // --------------------------------------------------------------------------------------- daemon
@@ -281,8 +293,8 @@ async function mcp() {
   );
   tool(
     'device',
-    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), files (list files on the controller).',
-    { action: z.enum(['backup', 'save_project', 'load_project', 'files']), ip: z.string().optional() },
+    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), set_baud (backs up, sets the controller\'s own USB serial speed, verifies, reboots), files (list files on the controller).',
+    { action: z.enum(['backup', 'save_project', 'load_project', 'files', 'set_baud']), ip: z.string().optional(), baud: z.number().int().optional() },
     async (args) => run('device', args, 40000),
   );
   tool(
@@ -299,6 +311,7 @@ async function mcp() {
     { letter: z.string(), first: z.number().int().optional(), last: z.number().int().optional(), order: z.array(z.number().int()).optional(), reverse: z.boolean().optional(), extras: z.array(z.array(z.number())).optional(), reset: z.boolean().optional() },
     'remap_set',
   );
+  tool('serial_baud', 'Set the speed the web app opens the USB port at (must match the controller) and reconnect.', { baud: z.number().int() }, 'set_serial_baud');
   tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
   tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');
   tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');

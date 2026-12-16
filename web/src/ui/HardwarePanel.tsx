@@ -2,8 +2,8 @@ import { Download, FolderOpen, Plug, PlugZap, Power, Radio, Save, Send, Square, 
 import { useMemo, useRef, useState } from 'react';
 import { useHardware } from '../hardware/useHardware';
 import { cfgFragment, compileShow, jsonLine, ledmapFile, presetsFile, showCommandLines } from '../hardware/wledCompiler';
-import { streamBaud, streamBudget } from '../hardware/tpm2';
-import { serialSupported } from '../hardware/webSerial';
+import { streamBudget } from '../hardware/tpm2';
+import { BAUD_CHOICES, preferredBaud, serialSupported, setPreferredBaud } from '../hardware/webSerial';
 import { exportProjectFile, importProjectFile, useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
 import { useRemote } from '../remote/link';
@@ -28,7 +28,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
   );
   const deviceCount = hw.info?.leds?.count;
   const mismatch = deviceCount !== undefined && deviceCount !== model.map.total;
-  const budget = streamBudget(model.map.total, fps, streamBaud(model.map.total));
+  const budget = streamBudget(model.map.total, fps, hw.baud);
   const spatialSteps = project.choreo.steps.filter((s) => s.spatial);
   const slug = project.name.replace(/[^\w-]+/g, '_') || 'sign';
 
@@ -149,8 +149,17 @@ export function HardwarePanel({ model }: { model: SignModel }) {
       <Section title="Live stream to USB LEDs">
         <p className="text-[11px] text-zinc-500">
           Mirrors the 3D preview on the real sign with tpm2 frames.
-          {model.map.total > 80 ? ' Over 80 LEDs, WLED is switched to 921600 baud while streaming and back to 115200 after.' : ''}
+          {' '}The link speed is fixed while connected. Big signs need a faster one: set the controller to 921600 (hw.baud) and pick the same here, then reconnect.
         </p>
+        <Field label="USB speed">
+          <select
+            className="rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-xs"
+            value={preferredBaud()}
+            onChange={(e) => { setPreferredBaud(Number(e.target.value)); void hw.reconnect(); }}
+          >
+            {BAUD_CHOICES.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
+        </Field>
         <Field label="Frame rate">
           <NumberInput value={fps} min={5} max={60} onChange={setFps} suffix="fps" />
         </Field>
@@ -160,7 +169,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
           </p>
         )}
         {!hw.streaming ? (
-          <Button variant="primary" disabled={!hw.connected || hw.busy} onClick={() => void hw.startStream(model.map.total, fps)}>
+          <Button variant="primary" disabled={!hw.connected || hw.busy} onClick={() => void hw.startStream(model.map.total, Math.max(1, Math.min(fps, Math.floor(hw.baud / 10 * 0.9 / (model.map.total * 3 + 5)))), undefined, { escalate: false })}>
             <Radio size={13} /> Start live stream
           </Button>
         ) : (

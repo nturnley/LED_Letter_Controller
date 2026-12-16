@@ -1,10 +1,9 @@
 import { create } from 'zustand';
 import { engine } from '../sim/engine';
 import { runQueue, type QueueItem } from './commandQueue';
-import { streamBaud } from './tpm2';
 import { HealthTracker, type HealthSample, type HealthStatus } from './health';
 import { tpm2Packet } from './tpm2';
-import { DEFAULT_BAUD, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
+import { preferredBaud, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
 
 export const serial = new WebSerialManager();
 
@@ -146,7 +145,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
   return {
     connected: false,
     busy: false,
-    baud: DEFAULT_BAUD,
+    baud: preferredBaud(),
     info: null,
     state: null,
     error: null,
@@ -177,7 +176,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
         }
         await serial.close();
         await sleep(400);
-        await serial.open(DEFAULT_BAUD);
+        await serial.open(preferredBaud());
         set({ baud: serial.baud });
         await sleep(2500);
         await get().refreshInfo();
@@ -321,11 +320,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
       if (get().streaming) return;
       set({ busy: true, error: null });
       try {
-        const baud = opts?.escalate === false ? serial.baud : streamBaud(leds);
-        if (baud !== serial.baud) {
-          log(`Switching WLED to ${baud} baud`);
-          await serial.switchBaud(baud);
-        }
+        // Never switch baud while streaming: reopening the port resets most ESP32 boards and kills the stream.
+        // Fast signs use a faster controller serial speed (hw.baud) chosen up front instead.
         set({ baud: serial.baud });
         streamFps = fps;
         streamGetFrame = getFrame ?? null;
@@ -376,10 +372,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       await streamer.drain();
       streamer = null;
       try {
-        if (serial.baud !== DEFAULT_BAUD) {
-          await serial.switchBaud(DEFAULT_BAUD);
-          log(`Back to ${DEFAULT_BAUD} baud`);
-        }
+        /* baud is left alone, see startStream */
       } catch (e) {
         set({ error: errText(e) });
       } finally {

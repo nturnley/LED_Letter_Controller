@@ -2,6 +2,23 @@ import { BAUD_COMMANDS, tpm2Packet } from './tpm2';
 import type { LineWriter } from './commandQueue';
 
 export const DEFAULT_BAUD = 115200;
+export const BAUD_CHOICES = [115200, 230400, 460800, 921600] as const;
+const BAUD_KEY = 'led-letter-studio:baud';
+
+/** Speed this page opens the USB port at. Must match the controller's own serial speed (WLED hw.baud). */
+export function preferredBaud(): number {
+  try {
+    const v = Number(localStorage.getItem(BAUD_KEY));
+    return (BAUD_CHOICES as readonly number[]).includes(v) ? v : DEFAULT_BAUD;
+  } catch {
+    return DEFAULT_BAUD;
+  }
+}
+
+export function setPreferredBaud(v: number): void {
+  if (!(BAUD_CHOICES as readonly number[]).includes(v)) throw new Error(`baud must be one of ${BAUD_CHOICES.join(', ')}`);
+  localStorage.setItem(BAUD_KEY, String(v));
+}
 
 export function serialSupported(): boolean {
   return typeof navigator !== 'undefined' && 'serial' in navigator;
@@ -83,7 +100,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Owns one SerialPort: open/close at a baud, line-based reads, line and binary writes. */
 export class WebSerialManager implements LineWriter {
   port: SerialPort | null = null;
-  baud = DEFAULT_BAUD;
+  baud = preferredBaud();
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private readLoop: Promise<void> | null = null;
   private listeners = new Set<LineListener>();
@@ -113,7 +130,7 @@ export class WebSerialManager implements LineWriter {
     if (!serialSupported()) throw new Error('Web Serial is not available in this browser');
     const port = await navigator.serial.requestPort();
     this.port = port;
-    await this.open(DEFAULT_BAUD);
+    await this.open(preferredBaud());
   }
 
   /** Reopen a port the browser already granted earlier; needs no click. */
@@ -125,7 +142,7 @@ export class WebSerialManager implements LineWriter {
       if (!ports.length) throw new Error('No serial port has been granted to this page yet. Press Connect once in the app.');
       this.port = ports[0]!;
     }
-    await this.open(DEFAULT_BAUD);
+    await this.open(preferredBaud());
   }
 
   async open(baud: number): Promise<void> {

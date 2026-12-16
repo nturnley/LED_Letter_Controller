@@ -172,6 +172,14 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     await sleep(700);
     return stateSnapshot();
   },
+  async set_serial_baud(p) {
+    const { BAUD_CHOICES, setPreferredBaud } = await import('../hardware/webSerial');
+    const v = Number(p.baud);
+    if (!(BAUD_CHOICES as readonly number[]).includes(v)) throw new Error(`baud must be one of ${BAUD_CHOICES.join(', ')}`);
+    setPreferredBaud(v);
+    await useHardware.getState().reconnect();
+    return { baud: useHardware.getState().baud };
+  },
   async pattern_define(p) {
     const r = definePattern(p.spec as CustomPatternSpec);
     if (!r.ok) throw new Error(r.error);
