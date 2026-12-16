@@ -117,7 +117,7 @@ async function deviceOp(params, call) {
     await deviceOp({ action: 'backup', ip }, call);
     const r = await fetch(`${base}/json/cfg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hw: { baud: baud / 100 } }), signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`cfg write failed: HTTP ${r.status}`);
-    const back = JSON.parse(await get('cfg.json'));
+    const back = JSON.parse(await get('json/cfg'));
     if (back.hw?.baud !== baud / 100) throw new Error(`controller reports hw.baud ${back.hw?.baud}, expected ${baud / 100}`);
     await fetch(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"rb":true}', signal: AbortSignal.timeout(5000) }).catch(() => {});
     return { baud, rebooting: true };
