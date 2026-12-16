@@ -95,6 +95,7 @@ export function TestPanel({ model }: { model: SignModel }) {
     const ys = new Float32Array(n);
     const local = new Int32Array(n);
     const owner = new Int32Array(n);
+    const outer = new Uint8Array(n);
     for (const [si, sg] of segs.entries()) {
       for (let j = 0; j < sg.count; j++) {
         const li = model.map.localOf[sg.range.start + j]!;
@@ -104,9 +105,10 @@ export function TestPanel({ model }: { model: SignModel }) {
         ys[sg.offset + j] = pos[1];
         local[sg.offset + j] = li;
         owner[sg.offset + j] = si;
+        outer[sg.offset + j] = led.contourGroup === 'outer' ? 1 : 0;
       }
     }
-    return { n, xs, ys, local, owner };
+    return { n, xs, ys, local, owner, outer };
   }, [n, segs, model.map.localOf]);
   // Hop lengths within each letter; NaN where the string crosses from one letter to the next.
   const hop = useMemo(() => {
@@ -435,7 +437,7 @@ export function TestPanel({ model }: { model: SignModel }) {
             <ColorInput value={params.color} onChange={(color) => p({ color })} />
           </Field>
         )}
-        {['walk', 'rainbow', 'sweep', 'fade', 'swap'].includes(pattern) && (
+        {['walk', 'rainbow', 'sweep', 'fade', 'swap', 'celebrate'].includes(pattern) && (
           <Field label="Speed">
             <Slider value={params.speed} min={1} max={60} onChange={(speed) => p({ speed })} />
           </Field>

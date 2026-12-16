@@ -1,6 +1,6 @@
 /** Diagnostic patterns for exercising one letter's string. Pure: no React, no hardware. */
 
-export type PatternId = 'solid' | 'probe' | 'walk' | 'inspect' | 'firstN' | 'markers' | 'rainbow' | 'sweep' | 'checker' | 'fade' | 'ramp' | 'swap';
+export type PatternId = 'solid' | 'probe' | 'walk' | 'inspect' | 'firstN' | 'markers' | 'rainbow' | 'sweep' | 'checker' | 'fade' | 'ramp' | 'swap' | 'celebrate';
 
 export interface PatternParams {
   color: [number, number, number];
@@ -36,6 +36,8 @@ export interface PatternContext {
   ys: Float32Array;
   /** Which picked letter each LED belongs to (0, 1, 2…). Lets patterns treat letters differently. */
   owner?: Int32Array;
+  /** 1 for LEDs on a letter's outer contour, 0 for inner ones (counters). */
+  outer?: Uint8Array;
 }
 
 export interface PatternInfo {
@@ -56,6 +58,7 @@ export const PATTERNS: PatternInfo[] = [
   { id: 'sweep', label: 'Spatial sweep', expect: 'A bar of light sweeps across the letter on the chosen axis. It should move left to right (or bottom to top) smoothly if the 3D positions match the real letter.' },
   { id: 'checker', label: 'Alternate blocks', expect: 'Blocks of N LEDs alternate red and blue. Shows grouping and finds pairs of LEDs that share data errors.' },
   { id: 'swap', label: 'Christmas swap', expect: 'Neighbouring letters alternate green and red and trade places every beat (speed 8 = once a second). With one letter picked it flips the whole letter between green and red.' },
+  { id: 'celebrate', label: 'Silver & gold lap', expect: 'Neighbouring letters glow silver and gold. One pink light races around the outer edge of every letter in turn; when it finishes the lap, everything flashes pink 10 times quickly, then it starts again.' },
   { id: 'fade', label: 'Breathing white', expect: 'All LEDs fade up and down together. Flicker, stepping or colour shifts at low brightness show a data or power problem.' },
   { id: 'ramp', label: 'Power ramp (to 100%)', expect: 'White steps up 10% every 2 s to full brightness, ignoring the brightness slider. Dimming, pink/yellow tint at the far end or a controller reset points to power problems.' },
 ];
@@ -69,6 +72,32 @@ export function hsv(h: number, s: number, v: number): [number, number, number] {
   const t = v * (1 - s * (1 - f));
   const [r, g, b] = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6]!;
   return [Math.round(r! * 255), Math.round(g! * 255), Math.round(b! * 255)];
+}
+
+const PINK: [number, number, number] = [255, 20, 147];
+
+/** LED indices on the outer contour, in wiring order (the racer's path). */
+export function outerList(ctx: PatternContext): number[] {
+  const list: number[] = [];
+  for (let i = 0; i < ctx.n; i++) if (!ctx.outer || ctx.outer[i]) list.push(i);
+  return list;
+}
+
+export const FLASHES = 10;
+const FLASH_ON_S = 0.07;
+const FLASH_OFF_S = 0.07;
+
+/** Where the "silver & gold lap" is at time t: racing along the outline, or in the pink flash burst. */
+export function celebrateTimeline(ctx: PatternContext, speed: number, t: number) {
+  const ring = outerList(ctx).length;
+  const perSecond = Math.max(speed, 1) * 3; // LEDs per second
+  const lap = ring / perSecond;
+  const burst = FLASHES * (FLASH_ON_S + FLASH_OFF_S);
+  const cycle = lap + burst;
+  const c = ((t % cycle) + cycle) % cycle;
+  if (c < lap) return { cycle, lap, flashing: false, racerAt: Math.floor(c * perSecond), flashOn: false };
+  const f = (c - lap) % (FLASH_ON_S + FLASH_OFF_S);
+  return { cycle, lap, flashing: true, racerAt: 0, flashOn: f < FLASH_ON_S };
 }
 
 const MARKER_COLORS: [number, number, number][] = [
@@ -161,6 +190,26 @@ export function renderPattern(out: Uint8Array, ctx: PatternContext, id: PatternI
         const green = (own + beat) % 2 === 0;
         put(out, i, green ? [0, 255, 0] : [255, 0, 0]);
       }
+      break;
+    }
+    case 'celebrate': {
+      const { cycle, lap, flashing, racerAt, flashOn } = celebrateTimeline(ctx, p.speed, t);
+      void cycle;
+      const base: [number, number, number][] = [
+        [205, 205, 215],
+        [255, 170, 0],
+      ];
+      for (let i = 0; i < n; i++) put(out, i, base[(ctx.owner ? ctx.owner[i]! : 0) % 2]!, flashing ? 0 : 1);
+      if (flashing) {
+        if (flashOn) for (let i = 0; i < n; i++) put(out, i, PINK);
+      } else {
+        const ring = outerList(ctx);
+        for (let j = 0; j <= 3; j++) {
+          const at = racerAt - j;
+          if (at >= 0 && at < ring.length) put(out, ring[at]!, PINK, 1 - j / 4);
+        }
+      }
+      void lap;
       break;
     }
     case 'fade': {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReport, DEFAULT_PARAMS, deduceColorOrder, estimateAmps, hopStats, PATTERNS, renderPattern, type PatternContext } from './letterTest';
+import { buildReport, celebrateTimeline, FLASHES, DEFAULT_PARAMS, deduceColorOrder, estimateAmps, hopStats, PATTERNS, renderPattern, type PatternContext } from './letterTest';
 
 const ctx = (n: number): PatternContext => ({
   n,
@@ -77,6 +77,33 @@ describe('letter test patterns', () => {
     renderPattern(out, c, 'swap', { ...p, speed: 8 }, 1.5);
     expect([...out.subarray(0, 3)]).toEqual([255, 0, 0]);
     expect([...out.subarray(6, 9)]).toEqual([0, 255, 0]);
+  });
+
+  it('celebrate: silver/gold base, one pink racer on the outer ring, then 10 pink flashes', () => {
+    const c = { ...ctx(6), owner: Int32Array.from([0, 0, 0, 1, 1, 1]), outer: Uint8Array.from([1, 1, 0, 1, 1, 0]) };
+    const out = new Uint8Array(18);
+    // speed 1 -> 3 LEDs/s; ring has 4 LEDs, so the lap takes 4/3 s
+    renderPattern(out, c, 'celebrate', { ...p, speed: 1 }, 0.4);
+    expect([...out.subarray(3, 6)]).toEqual([255, 20, 147]); // head is ring position floor(1.2)=1, i.e. LED 1
+    expect(out[0]).toBe(191); // the LED behind it is a dimmer tail
+    expect([...out.subarray(6, 9)]).toEqual([205, 205, 215]); // inner LED keeps silver
+    expect([...out.subarray(9, 12)]).toEqual([255, 170, 0]); // second letter is gold
+    const pinkCount = (b: Uint8Array) => Array.from({ length: 6 }, (_, i) => i).filter((i) => b[i * 3] === 255 && b[i * 3 + 1] === 20).length;
+    expect(pinkCount(out)).toBeGreaterThan(0);
+    // count flash bursts over one cycle
+    let on = 0;
+    let prev = false;
+    for (let t = 4 / 3; t < 4 / 3 + FLASHES * 0.14 + 0.05; t += 0.01) {
+      renderPattern(out, c, 'celebrate', { ...p, speed: 1 }, t + 0.0001);
+      const all = pinkCount(out) === 6;
+      if (all && !prev) on++;
+      prev = all;
+    }
+    expect(on).toBe(FLASHES);
+    expect(celebrateTimeline(c, 1, 0).flashing).toBe(false);
+    expect(celebrateTimeline(c, 1, 4 / 3 + 0.01).flashing).toBe(true);
+    // after the burst it laps again
+    expect(celebrateTimeline(c, 1, 4 / 3 + FLASHES * 0.14 + 0.05).flashing).toBe(false);
   });
 
   it('every pattern renders without throwing, including zero LEDs', () => {
