@@ -9,7 +9,6 @@ import {
   DEFAULT_PARAMS,
   deduceColorOrder,
   estimateAmps,
-  hopStats,
   PATTERNS,
   rampLevel,
   renderPattern,
@@ -20,6 +19,7 @@ import {
 import { useStudio } from '../state/store';
 import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
+import type { PlacedLetter } from '../sign/layout';
 import { Button, ColorInput, downloadBlob, Field, NumberInput, Section, Select, Slider, Toggle } from './controls';
 
 const MM_PER_IN = 25.4;
@@ -41,18 +41,37 @@ function Row({ k, v, warn }: { k: string; v: string | number | undefined; warn?:
 
 const fmtUptime = (s?: number) => (s === undefined ? undefined : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`);
 
-/** Single-letter bench test: drive one letter's string with diagnostic patterns and collect data. */
+/** Bench test: drive one letter, or several chained letters, with diagnostic patterns and collect data. */
 export function TestPanel({ model }: { model: SignModel }) {
   const hw = useHardware();
   const overrides = useStudio((s) => s.project.overrides);
   const steps = useStudio((s) => s.project.choreo.steps);
   const letters = model.layout.letters;
-  const [letterId, setLetterId] = useState(letters[0]?.id ?? '');
-  const letter = letters.find((l) => l.id === letterId) ?? letters[0];
-  const range = letter ? model.map.letterRanges[letter.id] : undefined;
-  const n = range ? range.stop - range.start : 0;
-  const ov = letter ? overrides[letter.id] : undefined;
+  const [picked, setPicked] = useState<string[]>(() => letters.slice(0, 1).map((l) => l.id));
+  // The picked letters as one string, in the order they are wired (global pixel order).
+  const segs = useMemo(() => {
+    const list = picked
+      .map((id) => letters.find((l) => l.id === id))
+      .filter((l): l is PlacedLetter => !!l && !!model.map.letterRanges[l.id])
+      .map((l) => ({ letter: l, range: model.map.letterRanges[l.id]!, ov: overrides[l.id] }))
+      .sort((a, b) => a.range.start - b.range.start);
+    let offset = 0;
+    return list.map((s) => {
+      const out = { ...s, count: s.range.stop - s.range.start, offset };
+      offset += out.count;
+      return out;
+    });
+  }, [picked, letters, model.map.letterRanges, overrides]);
+  const n = segs.reduce((a, s) => a + s.count, 0);
+  const letter = segs[0]?.letter;
+  const letterId = segs.map((s) => s.letter.id).join(',');
+  const label = segs.map((s) => s.letter.char).join('');
   const channel = letter ? model.map.channels.find((c) => c.letterIds.includes(letter.id)) : undefined;
+  const chained = segs.every((s, i) => i === 0 || s.range.start === segs[i - 1]!.range.stop);
+  const locate = (k: number) => {
+    const seg = segs.find((s) => k >= s.offset && k < s.offset + s.count) ?? segs[0]!;
+    return { seg, within: k - seg.offset };
+  };
 
   const [pattern, setPattern] = useState<PatternId | 'step'>('walk');
   const [stepSel, setStepSel] = useState<string>('');
@@ -75,31 +94,49 @@ export function TestPanel({ model }: { model: SignModel }) {
     const xs = new Float32Array(n);
     const ys = new Float32Array(n);
     const local = new Int32Array(n);
-    if (range && letter) {
-      for (let k = 0; k < n; k++) {
-        const li = model.map.localOf[range.start + k]!;
-        local[k] = li;
-        const led = letter.def.leds[li]!;
-        const pos = ov?.ledPositions[li] ?? led.position;
-        xs[k] = pos[0];
-        ys[k] = pos[1];
+    for (const sg of segs) {
+      for (let j = 0; j < sg.count; j++) {
+        const li = model.map.localOf[sg.range.start + j]!;
+        const led = sg.letter.def.leds[li]!;
+        const pos = sg.ov?.ledPositions[li] ?? led.position;
+        xs[sg.offset + j] = pos[0];
+        ys[sg.offset + j] = pos[1];
+        local[sg.offset + j] = li;
       }
     }
     return { n, xs, ys, local };
-  }, [n, range, letter, model.map.localOf, ov]);
-  const hop = useMemo(() => hopStats(ctx.xs, ctx.ys, n), [ctx, n]);
+  }, [n, segs, model.map.localOf]);
+  // Hop lengths within each letter; NaN where the string crosses from one letter to the next.
+  const hop = useMemo(() => {
+    const hops: number[] = [];
+    for (let k = 1; k < n; k++) {
+      const first = segs.some((sg) => sg.offset === k);
+      hops.push(first ? NaN : Math.hypot(ctx.xs[k]! - ctx.xs[k - 1]!, ctx.ys[k]! - ctx.ys[k - 1]!));
+    }
+    const real = hops.filter((h) => !Number.isNaN(h));
+    return {
+      hops,
+      max: real.length ? Math.max(...real) : 0,
+      min: real.length ? Math.min(...real) : 0,
+      mean: real.length ? real.reduce((x, y) => x + y, 0) / real.length : 0,
+    };
+  }, [ctx, n, segs]);
 
   // The engine and streamer read the latest settings through a ref so they never re-subscribe.
   const chosenStep = stepSel || steps.find((x) => /candy/i.test(x.name))?.id || steps[0]?.id || '';
-  const live = useRef({ pattern, params, ctx, range, t0: performance.now(), steps, chosenStep, letterId });
-  live.current = { ...live.current, pattern, params, ctx, range, steps, chosenStep, letterId };
+  const live = useRef({ pattern, params, ctx, segs, t0: performance.now(), steps, chosenStep });
+  live.current = { ...live.current, pattern, params, ctx, segs, steps, chosenStep };
   const indices = useMemo(() => Int32Array.from({ length: n }, (_, i) => i), [n]);
   const scratch = useRef(new Uint8Array(0));
   const indicesRef = useRef(new Int32Array(0));
   indicesRef.current = indices;
+  const concat = useRef(new Uint8Array(0));
+  /** The picked letters' pixels from the shared frame, joined into one string in wiring order. */
   const sliceFrame = () => {
-    const r = live.current.range;
-    return r ? engine.frame.subarray(r.start * 3, r.stop * 3) : new Uint8Array(0);
+    const L = live.current;
+    if (concat.current.length !== L.ctx.n * 3) concat.current = new Uint8Array(L.ctx.n * 3);
+    for (const sg of L.segs) concat.current.set(engine.frame.subarray(sg.range.start * 3, sg.range.stop * 3), sg.offset * 3);
+    return concat.current;
   };
 
   useEffect(() => {
@@ -114,7 +151,7 @@ export function TestPanel({ model }: { model: SignModel }) {
     engine.mode = 'test';
     engine.testFill = (frame, now) => {
       const L = live.current;
-      if (!L.range || L.ctx.n === 0) return;
+      if (!L.segs.length || L.ctx.n === 0) return;
       if (scratch.current.length < L.ctx.n * 3) scratch.current = new Uint8Array(L.ctx.n * 3);
       if (L.pattern === 'step') {
         const ms = now - L.t0;
@@ -126,15 +163,15 @@ export function TestPanel({ model }: { model: SignModel }) {
         }
         scratch.current.fill(0, 0, L.ctx.n * 3);
         if (step) {
-          renderSegment(scratch.current, indicesRef.current, stepStateFor(step, L.letterId), now, step.bri);
+          for (const sg of L.segs) renderSegment(scratch.current, indicesRef.current.subarray(sg.offset, sg.offset + sg.count), stepStateFor(step, sg.letter.id), now, step.bri);
           for (let i = 0; i < L.ctx.n * 3; i++) scratch.current[i] = Math.round(scratch.current[i]! * L.params.master);
         }
       } else renderPattern(scratch.current, L.ctx, L.pattern, L.params, (now - L.t0) / 1000);
-      frame.set(scratch.current.subarray(0, L.ctx.n * 3), L.range.start * 3);
+      for (const sg of L.segs) frame.set(scratch.current.subarray(sg.offset * 3, (sg.offset + sg.count) * 3), sg.range.start * 3);
     };
     const meter = setInterval(() => {
       const L = live.current;
-      const a = L.range ? estimateAmps(engine.frame.subarray(L.range.start * 3, L.range.stop * 3), L.ctx.n) : 0;
+      const a = estimateAmps(sliceFrame(), L.ctx.n);
       setAmps((cur) => ({ now: a, peak: Math.max(cur.peak, a) }));
       setRampStep(rampLevel((performance.now() - L.t0) / 1000));
     }, 400);
@@ -216,12 +253,13 @@ export function TestPanel({ model }: { model: SignModel }) {
 
   const report = () =>
     buildReport({
-      letter: letter?.char ?? '?',
+      letter: label || '?',
       count: n,
       channel: channel?.id ?? null,
       gpio: channel?.gpio ?? null,
-      entryIndex: ov?.entryIndex ?? 0,
-      reversed: ov?.reversed ?? false,
+      entryIndex: segs[0]?.ov?.entryIndex ?? 0,
+      reversed: segs[0]?.ov?.reversed ?? false,
+      labelOf: (i) => { const { seg, within } = locate(i); return `${seg.letter.char} hole #${ctx.local[i]} (${within + 1} of ${seg.count})`; },
       colorOrder: detected,
       verdicts,
       localIndexOf: (i) => ctx.local[i] ?? i,
@@ -251,10 +289,10 @@ export function TestPanel({ model }: { model: SignModel }) {
       when: new Date().toLocaleString(),
     });
 
-  if (!letter) return <p className="p-3 text-xs text-zinc-500">Load the sign first (Sign tab).</p>;
+  if (!letters.length) return <p className="p-3 text-xs text-zinc-500">Load the sign first (Sign tab).</p>;
 
   const stepObj = steps.find((x) => x.id === chosenStep);
-  const stepState = stepObj ? stepStateFor(stepObj, letter.id) : undefined;
+  const stepState = stepObj && letter ? stepStateFor(stepObj, letter.id) : undefined;
   const info =
     pattern === 'step'
       ? {
@@ -262,8 +300,8 @@ export function TestPanel({ model }: { model: SignModel }) {
           label: 'Show step',
           expect:
             chosenStep === ALL_STEPS
-              ? 'Plays every step of your show in order on this one letter, using each step’s own duration. The same effect engine as the 3D preview, streamed to the real LEDs.'
-              : `Runs “${stepObj?.name ?? '?'}” on this letter only, exactly as the preview shows it${stepState ? ` (WLED effect ${stepState.fx}, speed ${stepState.sx}, intensity ${stepState.ix})` : ''}. The effect runs along this letter’s wire order.`,
+              ? 'Plays every step of your show in order on the picked letter(s), using each step’s own duration. The same effect engine as the 3D preview, streamed to the real LEDs.'
+              : `Runs “${stepObj?.name ?? '?'}” on the picked letter(s) only, exactly as the preview shows it${stepState ? ` (WLED effect ${stepState.fx}, speed ${stepState.sx}, intensity ${stepState.ix})` : ''}. Each letter runs its own copy of the effect along its wire order.`,
         }
       : PATTERNS.find((x) => x.id === pattern)!;
   const focus = pattern === 'inspect' ? k : pattern === 'firstN' ? Math.min(Math.max(params.count, 1), n) - 1 : null;
@@ -271,26 +309,49 @@ export function TestPanel({ model }: { model: SignModel }) {
 
   return (
     <div>
-      <Section title="Letter under test">
-        <Field label="Letter">
-          <Select
-            width="w-44"
-            value={letter.id}
-            onChange={setLetterId}
-            options={letters.map((l) => ({ value: l.id, label: `${l.char} · line ${l.line + 1} · ${l.def.leds.length} LEDs` }))}
-          />
-        </Field>
+      <Section title="Letters under test">
+        <div className="flex flex-wrap gap-1">
+          {letters.map((l) => {
+            const on = picked.includes(l.id);
+            return (
+              <button
+                key={l.id}
+                type="button"
+                title={`Line ${l.line + 1} · ${l.def.leds.length} LEDs`}
+                onClick={() => setPicked((cur) => (on ? cur.filter((x) => x !== l.id) : [...cur, l.id]))}
+                className={`rounded border px-1.5 py-0.5 font-mono text-xs ${on ? 'border-sky-400 bg-sky-900/60 text-white' : 'border-zinc-700 bg-zinc-800 text-zinc-300'}`}
+              >
+                {l.char}
+                <sub className="text-[9px] text-zinc-500">{l.def.leds.length}</sub>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {model.map.channels
+            .filter((c) => c.letterIds.length)
+            .map((c) => (
+              <Button key={c.id} title={`Pick every letter wired to output ${c.id}`} onClick={() => setPicked(c.letterIds)}>
+                All of CH{c.id}
+              </Button>
+            ))}
+          <Button onClick={() => setPicked([])}>Clear</Button>
+        </div>
         <div className="space-y-0.5 rounded bg-zinc-900 p-2 text-[11px]">
-          <Row k="LEDs in this strand" v={n} />
+          <Row k="Picked" v={label || 'none'} />
+          <Row k="LEDs in this string" v={n} />
           <Row k="Chain" v={channel ? `CH${channel.id} · GPIO ${channel.gpio}` : '—'} />
-          <Row k="Entry hole / direction" v={`${ov?.entryIndex ?? 0} · ${ov?.reversed ? 'reversed' : 'normal'}`} />
+          {segs.length === 1 && <Row k="Entry hole / direction" v={`${segs[0]!.ov?.entryIndex ?? 0} · ${segs[0]!.ov?.reversed ? 'reversed' : 'normal'}`} />}
           <Row k="Hole spacing along wire" v={`${hop.min.toFixed(0)}–${hop.max.toFixed(0)} mm (avg ${hop.mean.toFixed(0)})`} warn={hop.max > 4 * MM_PER_IN} />
         </div>
         {hop.max > 4 * MM_PER_IN && (
           <p className="text-[11px] text-amber-300">The longest hop is {hop.max.toFixed(0)} mm, more than 4 in (101.6 mm). A string with 4 in between pixels cannot reach.</p>
         )}
+        {!chained && segs.length > 1 && (
+          <p className="text-[11px] text-amber-300">These letters are not next to each other in the chain, so the test treats them as one string in this order. Wire them that way, or pick letters that are neighbours.</p>
+        )}
         <p className="text-[11px] text-zinc-500">
-          Plug this letter’s strand into the first output. The test sends it to the controller as pixels 0–{n - 1}, in wiring order, whatever its place in the sign.
+          Plug the first letter into the first output and chain the rest after it in the order shown. The test sends the string to the controller as pixels 0–{Math.max(n - 1, 0)}, whatever its place in the sign.
         </p>
       </Section>
 
@@ -313,7 +374,7 @@ export function TestPanel({ model }: { model: SignModel }) {
             All off
           </Button>
         </div>
-        {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB in the Hardware tab to drive the real letter. The 3D preview works without it.</p>}
+        {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB in the Hardware tab to drive the real letters. The 3D preview works without it.</p>}
         <Field label="Frame rate">
           <NumberInput value={fps} min={5} max={60} onChange={setFps} suffix="fps" />
         </Field>
@@ -433,18 +494,19 @@ export function TestPanel({ model }: { model: SignModel }) {
       {focus !== null && n > 0 && (
         <Section title={`LED ${focus} details`}>
           <div className="space-y-0.5 rounded bg-zinc-900 p-2 text-[11px]">
-            <Row k="Position on the wire" v={`${focus + 1} of ${n}`} />
+            <Row k="Letter" v={`${locate(focus).seg.letter.char} · LED ${locate(focus).within + 1} of ${locate(focus).seg.count}`} />
+            <Row k="Position on the whole string" v={`${focus + 1} of ${n}`} />
             <Row k="Hole number in the model" v={`#${ctx.local[focus]}`} />
             <Row k="Position in letter" v={`x ${ctx.xs[focus]!.toFixed(1)} · y ${ctx.ys[focus]!.toFixed(1)} mm`} />
-            <Row k="Wire hop from previous LED" v={focus > 0 ? `${hop.hops[focus - 1]!.toFixed(1)} mm` : 'start of strand'} warn={focus > 0 && hop.hops[focus - 1]! > 4 * MM_PER_IN} />
-            <Row k="Global pixel in the full sign" v={range ? range.start + focus : '—'} />
+            <Row k="Wire hop from previous LED" v={focus === 0 ? 'start of strand' : Number.isNaN(hop.hops[focus - 1]!) ? 'first LED of this letter (between letters)' : `${hop.hops[focus - 1]!.toFixed(1)} mm`} warn={focus > 0 && hop.hops[focus - 1]! > 4 * MM_PER_IN} />
+            <Row k="Global pixel in the full sign" v={locate(focus).seg.range.start + locate(focus).within} />
           </div>
         </Section>
       )}
 
       <Section title="Live data">
         <div className="space-y-0.5 rounded bg-zinc-900 p-2 text-[11px]">
-          <Row k="Estimated current (this letter)" v={`${amps.now.toFixed(2)} A · ${(amps.now * 12).toFixed(1)} W at 12 V`} />
+          <Row k="Estimated current (picked letters)" v={`${amps.now.toFixed(2)} A · ${(amps.now * 12).toFixed(1)} W at 12 V`} />
           <Row k="Peak this session" v={`${amps.peak.toFixed(2)} A`} />
           <Row k="Frame size" v={`${frameBytes} bytes`} />
           <Row k="Link" v={`${serial.baud} baud · max ${maxFps.toFixed(0)} fps`} />
@@ -536,7 +598,7 @@ export function TestPanel({ model }: { model: SignModel }) {
           <Button onClick={() => void navigator.clipboard.writeText(report())}>
             <Clipboard size={12} /> Copy report
           </Button>
-          <Button onClick={() => downloadBlob(new Blob([report()], { type: 'text/plain' }), `letter-${letter.char}-test.txt`)}>
+          <Button onClick={() => downloadBlob(new Blob([report()], { type: 'text/plain' }), `letter-${label}-test.txt`)}>
             <Download size={12} /> Download
           </Button>
           <Button onClick={() => setVerdicts({})}>Clear</Button>

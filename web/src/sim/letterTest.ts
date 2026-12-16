@@ -218,6 +218,8 @@ export interface ReportInput {
   colorOrder: string | null;
   verdicts: Record<number, Verdict>;
   localIndexOf: (k: number) => number;
+  /** Optional richer name for an LED (e.g. which letter it is on). */
+  labelOf?: (k: number) => string;
   positionOf: (k: number) => [number, number];
   hop: HopStats;
   device: Record<string, string | number | boolean | undefined>;
@@ -238,7 +240,7 @@ export function buildReport(r: ReportInput): string {
   lines.push(`Checked ${entries.length} of ${r.count}: ${ok} ok, ${bad.length} with problems; ${r.count - entries.length} not checked`);
   for (const [k, v] of bad) {
     const [x, y] = r.positionOf(k);
-    lines.push(`  - LED ${k} (hole #${r.localIndexOf(k)}, x ${x.toFixed(1)} y ${y.toFixed(1)} mm): ${v === 'dark' ? 'DARK' : 'WRONG COLOUR'}`);
+    lines.push(`  - LED ${k} (${r.labelOf ? r.labelOf(k) : `hole #${r.localIndexOf(k)}`}, x ${x.toFixed(1)} y ${y.toFixed(1)} mm): ${v === 'dark' ? 'DARK' : 'WRONG COLOUR'}`);
   }
   lines.push('Controller:');
   for (const [k, v] of Object.entries(r.device)) if (v !== undefined) lines.push(`  ${k}: ${String(v)}`);
