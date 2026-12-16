@@ -114,7 +114,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
     try {
       const r = await get().request('{"v":true}', { quiet: true });
       sample = { ok: true, live: r.info?.live, uptime: r.info?.uptime };
-      set((st) => ({ info: r.info ?? st.info, state: r.state ?? st.state }));
+      // A good reply clears the earlier "not answering" banner.
+      set((st) => ({ info: r.info ?? st.info, state: r.state ?? st.state, error: st.error && /not answering/.test(st.error) ? null : st.error }));
       noteInfo(r.info);
     } catch {
       sample = { ok: false };
