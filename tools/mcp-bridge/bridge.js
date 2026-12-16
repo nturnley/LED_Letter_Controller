@@ -37,6 +37,25 @@ function loadToken() {
   return readFileSync(TOKEN_FILE, 'utf8').trim();
 }
 
+// Talk to the controller over Wi-Fi directly (works when its USB serial side is hung). Private addresses only.
+async function controllerHttp(params, call) {
+  let ip = params.ip;
+  if (!ip) {
+    const st = await call('get_state', {}, 8000);
+    ip = st?.controller?.ip;
+  }
+  if (!ip || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) throw new Error('need the controller\'s LAN IP (pass ip, or connect the app so it can report it)');
+  const action = params.action ?? 'info';
+  const base = `http://${ip}`;
+  if (action === 'info') return (await fetch(`${base}/json/info`, { signal: AbortSignal.timeout(5000) })).json();
+  if (action === 'state') return (await fetch(`${base}/json/state`, { signal: AbortSignal.timeout(5000) })).json();
+  if (action === 'reboot') {
+    const r = await fetch(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"rb":true}', signal: AbortSignal.timeout(5000) });
+    return r.json();
+  }
+  throw new Error('action must be info, state or reboot');
+}
+
 // --------------------------------------------------------------------------------------- daemon
 async function serve() {
   const { WebSocketServer } = await import('ws');
@@ -74,6 +93,7 @@ async function serve() {
       }
       try {
         const { method, params, timeoutMs } = JSON.parse(body);
+        if (method === 'controller_http') return send(200, { result: await controllerHttp(params ?? {}, call) });
         return send(200, { result: await call(method, params, timeoutMs) });
       } catch (e) {
         return send(200, { error: e instanceof Error ? e.message : String(e) });
@@ -192,6 +212,12 @@ async function mcp() {
   tool('test_stop', 'Stop streaming the test pattern.', {}, 'test_stop');
   tool('show_push', 'Save the Studio show to the controller (presets + playlist) and optionally start it.', { start: z.boolean().optional() }, 'show_push');
   tool('controller_off', 'Turn the LEDs off through WLED.', {}, 'all_off');
+  server.tool(
+    'controller_http',
+    'Talk to the controller over Wi-Fi (bypasses USB serial, so it works when the serial side is hung). action: info (uptime, realtime status, current estimate), state, or reboot (restarts the controller).',
+    { action: z.enum(['info', 'state', 'reboot']), ip: z.string().optional() },
+    async (args) => run('controller_http', args),
+  );
   tool('set_tab', 'Switch the app tab.', { tab: z.enum(['sign', 'wiring', 'studio', 'hardware', 'test']) }, 'set_tab');
 
   await server.connect(new StdioServerTransport());

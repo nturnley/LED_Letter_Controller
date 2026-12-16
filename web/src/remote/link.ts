@@ -59,6 +59,7 @@ function stateSnapshot() {
           state: pick(hw.state, ['on', 'bri', 'lor']),
         }
       : null,
+    health: hw.health,
     stream: hw.streamStats,
     readings: hw.readbacks.length,
     test: {

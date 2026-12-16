@@ -68,6 +68,17 @@ describe('letter test patterns', () => {
     expect(Math.min(...later)).toBeGreaterThan(Math.min(...early));
   });
 
+  it('swap alternates green and red between letters and trades them each beat', () => {
+    const out = new Uint8Array(12);
+    const c = { ...ctx(4), owner: Int32Array.from([0, 0, 1, 1]) };
+    renderPattern(out, c, 'swap', { ...p, speed: 8 }, 0.5);
+    expect([...out.subarray(0, 3)]).toEqual([0, 255, 0]);
+    expect([...out.subarray(6, 9)]).toEqual([255, 0, 0]);
+    renderPattern(out, c, 'swap', { ...p, speed: 8 }, 1.5);
+    expect([...out.subarray(0, 3)]).toEqual([255, 0, 0]);
+    expect([...out.subarray(6, 9)]).toEqual([0, 255, 0]);
+  });
+
   it('every pattern renders without throwing, including zero LEDs', () => {
     for (const info of PATTERNS) {
       renderPattern(new Uint8Array(150), ctx(50), info.id, DEFAULT_PARAMS, 1.234);

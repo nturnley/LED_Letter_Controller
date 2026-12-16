@@ -19,6 +19,7 @@ import { testActions, useTestField, useTestStore } from '../remote/testStore';
 import type { ChoreoStep } from '../types';
 import type { SignModel } from '../state/useSignModel';
 import type { PlacedLetter } from '../sign/layout';
+import { HealthBadge } from './HealthBadge';
 import { Button, ColorInput, downloadBlob, Field, NumberInput, Section, Select, Slider, Toggle } from './controls';
 
 const MM_PER_IN = 25.4;
@@ -93,7 +94,8 @@ export function TestPanel({ model }: { model: SignModel }) {
     const xs = new Float32Array(n);
     const ys = new Float32Array(n);
     const local = new Int32Array(n);
-    for (const sg of segs) {
+    const owner = new Int32Array(n);
+    for (const [si, sg] of segs.entries()) {
       for (let j = 0; j < sg.count; j++) {
         const li = model.map.localOf[sg.range.start + j]!;
         const led = sg.letter.def.leds[li]!;
@@ -101,9 +103,10 @@ export function TestPanel({ model }: { model: SignModel }) {
         xs[sg.offset + j] = pos[0];
         ys[sg.offset + j] = pos[1];
         local[sg.offset + j] = li;
+        owner[sg.offset + j] = si;
       }
     }
-    return { n, xs, ys, local };
+    return { n, xs, ys, local, owner };
   }, [n, segs, model.map.localOf]);
   // Hop lengths within each letter; NaN where the string crosses from one letter to the next.
   const hop = useMemo(() => {
@@ -385,6 +388,7 @@ export function TestPanel({ model }: { model: SignModel }) {
             All off
           </Button>
         </div>
+        <HealthBadge compact />
         {!hw.connected && <p className="text-[11px] text-zinc-500">Connect over USB in the Hardware tab to drive the real letters. The 3D preview works without it.</p>}
         <Field label="Frame rate">
           <NumberInput value={fps} min={5} max={60} onChange={setFps} suffix="fps" />
@@ -431,7 +435,7 @@ export function TestPanel({ model }: { model: SignModel }) {
             <ColorInput value={params.color} onChange={(color) => p({ color })} />
           </Field>
         )}
-        {['walk', 'rainbow', 'sweep', 'fade'].includes(pattern) && (
+        {['walk', 'rainbow', 'sweep', 'fade', 'swap'].includes(pattern) && (
           <Field label="Speed">
             <Slider value={params.speed} min={1} max={60} onChange={(speed) => p({ speed })} />
           </Field>

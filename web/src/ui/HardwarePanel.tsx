@@ -8,6 +8,7 @@ import { exportProjectFile, importProjectFile, useStudio } from '../state/store'
 import type { SignModel } from '../state/useSignModel';
 import { useRemote } from '../remote/link';
 import { DriverHelp } from './DriverHelp';
+import { HealthBadge } from './HealthBadge';
 import { WifiPanel } from './WifiPanel';
 import { Button, downloadBlob, downloadJson, Field, NumberInput, Section, Toggle } from './controls';
 
@@ -84,6 +85,7 @@ export function HardwarePanel({ model }: { model: SignModel }) {
             )}
           </div>
         )}
+        <HealthBadge />
         {hw.error && <p className="rounded bg-rose-950/70 px-2 py-1 text-[11px] text-rose-200">{hw.error}</p>}
       </Section>
 

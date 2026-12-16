@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { engine } from '../sim/engine';
 import { runQueue, type QueueItem } from './commandQueue';
 import { streamBaud } from './tpm2';
+import { HealthTracker, type HealthSample, type HealthStatus } from './health';
 import { tpm2Packet } from './tpm2';
 import { DEFAULT_BAUD, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
 
@@ -10,6 +11,13 @@ export const serial = new WebSerialManager();
 let streamer: Tpm2Streamer | null = null;
 let pushAbort: AbortController | null = null;
 let streamFps = 30;
+const tracker = new HealthTracker();
+let healthTimer: ReturnType<typeof setInterval> | null = null;
+let lastProbeAt = 0;
+let probing = false;
+let recovering = false;
+let lastStream: { leds: number; fps: number; getFrame?: () => Uint8Array; opts?: { escalate?: boolean } } | null = null;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let streamGetFrame: (() => Uint8Array) | null = null;
 
 interface HardwareState {
@@ -25,6 +33,13 @@ interface HardwareState {
   streamStats: { sent: number; dropped: number; bytes: number; avgMs: number; maxMs: number; fps: number };
   readbacks: { at: number; info: WledInfo | null; state: Record<string, unknown> | null }[];
   flashSettleMs: number;
+  health: { status: HealthStatus; reason: string; restarts: number; okProbes: number; failedProbes: number; recoveries: number; lastOkAt: number; recovering: boolean };
+  autoRecover: boolean;
+  setAutoRecover(v: boolean): void;
+  /** Probe the controller now (pauses the stream for a moment). */
+  probeNow(): Promise<void>;
+  /** Reopen the USB port (resets most ESP32 boards) and resume streaming if it was running. */
+  recover(): Promise<void>;
 
   connect(): Promise<void>;
   /** Reopen the already-granted port without a click (used by the remote link). */
@@ -40,7 +55,7 @@ interface HardwareState {
    */
   startStream(leds: number, fps: number, getFrame?: () => Uint8Array, opts?: { escalate?: boolean }): Promise<void>;
   /** Send one JSON line and return the reply, pausing the tpm2 stream around it if needed. */
-  request(line: string): Promise<WledReply>;
+  request(line: string, opts?: { quiet?: boolean }): Promise<WledReply>;
   readback(): Promise<void>;
   /** Write a one-off tpm2 frame (e.g. all black over the whole strip). */
   sendFrame(rgb: Uint8Array): Promise<void>;
@@ -54,6 +69,63 @@ function errText(e: unknown): string {
 
 export const useHardware = create<HardwareState>()((set, get) => {
   const log = (line: string) => set((s) => ({ log: [...s.log.slice(-199), line] }));
+  const publishHealth = () =>
+    set({
+      health: {
+        status: tracker.status,
+        reason: tracker.reason,
+        restarts: tracker.restarts,
+        okProbes: tracker.okProbes,
+        failedProbes: tracker.failedProbes,
+        recoveries: tracker.recoveries,
+        lastOkAt: tracker.lastOkAt,
+        recovering,
+      },
+    });
+
+  const runProbe = async () => {
+    const s = get();
+    if (!s.connected || s.busy || recovering || probing) return;
+    probing = true;
+    lastProbeAt = Date.now();
+    const streaming = !!streamer?.running;
+    let sample: HealthSample;
+    try {
+      const r = await get().request('{"v":true}', { quiet: true });
+      sample = { ok: true, live: r.info?.live, uptime: r.info?.uptime };
+      set((st) => ({ info: r.info ?? st.info, state: r.state ?? st.state }));
+    } catch {
+      sample = { ok: false };
+    } finally {
+      probing = false;
+    }
+    for (const ev of tracker.record(sample, streaming, Date.now())) {
+      if (ev.kind === 'restarted') log(`! Controller restarted on its own (uptime ${ev.from}s → ${ev.to}s). Suspect power.`);
+      if (ev.kind === 'lost') log('! Controller stopped answering');
+      if (ev.kind === 'recovered') log('Controller is responding again');
+    }
+    publishHealth();
+    if (tracker.needsRecovery() && get().autoRecover && tracker.canAttemptRecovery(Date.now())) await get().recover();
+    else if (tracker.needsRecovery() && !tracker.canAttemptRecovery(Date.now())) {
+      set({ error: 'The controller keeps hanging and automatic recovery gave up. Power-cycle it (unplug USB and power for 10 s), check the supply, then Connect again.' });
+    }
+  };
+  const startHealth = () => {
+    tracker.forget();
+    publishHealth();
+    if (healthTimer) clearInterval(healthTimer);
+    healthTimer = setInterval(() => {
+      const every = streamer?.running ? 6000 : 8000;
+      if (Date.now() - lastProbeAt >= every) void runProbe();
+    }, 1000);
+    lastProbeAt = Date.now();
+  };
+  const stopHealth = () => {
+    if (healthTimer) clearInterval(healthTimer);
+    healthTimer = null;
+    tracker.disconnected();
+    publishHealth();
+  };
   serial.onLine((l) => {
     if (!l.startsWith('{') && !l.includes('IMPROV')) log(`< ${l.slice(0, 200)}`);
   });
@@ -63,6 +135,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
       if ((e.target as SerialPort | null) !== serial.port || !get().connected) return;
       streamer?.stop();
       streamer = null;
+      lastStream = null;
+      stopHealth();
       void serial.forget();
       set({ connected: false, streaming: false, info: null, busy: false });
       log('Device unplugged');
@@ -82,6 +156,46 @@ export const useHardware = create<HardwareState>()((set, get) => {
     streamStats: { sent: 0, dropped: 0, bytes: 0, avgMs: 0, maxMs: 0, fps: 0 },
     readbacks: [],
     flashSettleMs: 110,
+    health: { status: 'disconnected', reason: 'USB port closed', restarts: 0, okProbes: 0, failedProbes: 0, recoveries: 0, lastOkAt: 0, recovering: false },
+    autoRecover: true,
+    setAutoRecover: (v) => set({ autoRecover: v }),
+    probeNow: () => runProbe(),
+    async recover() {
+      if (recovering || !get().connected) return;
+      recovering = true;
+      tracker.noteRecoveryAttempt(Date.now());
+      const resume = streamer?.running ? lastStream : null;
+      log('Recovering: reopening the USB port (this resets most ESP32 boards)');
+      publishHealth();
+      set({ busy: true });
+      try {
+        if (streamer) {
+          streamer.stop();
+          await streamer.drain();
+          streamer = null;
+          set({ streaming: false });
+        }
+        await serial.close();
+        await sleep(400);
+        await serial.open(DEFAULT_BAUD);
+        set({ baud: serial.baud });
+        await sleep(2500);
+        await get().refreshInfo();
+        tracker.forget();
+        set({ busy: false });
+        recovering = false;
+        if (resume) await get().startStream(resume.leds, resume.fps, resume.getFrame, resume.opts);
+        log('Recovery finished');
+      } catch (e) {
+        set({ error: `Recovery failed: ${errText(e)}` });
+        log(`! recovery failed: ${errText(e)}`);
+      } finally {
+        recovering = false;
+        set({ busy: false });
+        lastProbeAt = Date.now();
+        publishHealth();
+      }
+    },
 
     async connect() {
       set({ busy: true, error: null });
@@ -90,6 +204,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
         set({ connected: true, baud: serial.baud });
         log(`Port open at ${serial.baud} baud`);
         await get().refreshInfo();
+        startHealth();
       } catch (e) {
         if ((e as DOMException)?.name !== 'NotFoundError') set({ error: errText(e) });
       } finally {
@@ -105,6 +220,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
         set({ connected: true, baud: serial.baud });
         log(`Port reopened at ${serial.baud} baud`);
         await get().refreshInfo();
+        startHealth();
       } catch (e) {
         set({ error: errText(e) });
         throw e;
@@ -116,6 +232,8 @@ export const useHardware = create<HardwareState>()((set, get) => {
     async disconnect() {
       if (get().streaming) await get().stopStream();
       await serial.forget();
+      lastStream = null;
+      stopHealth();
       set({ connected: false, info: null, state: null });
       log('Disconnected');
     },
@@ -166,14 +284,14 @@ export const useHardware = create<HardwareState>()((set, get) => {
       log(`> ${line.trim().slice(0, 160)}`);
     },
 
-    async request(line) {
+    async request(line, opts) {
       const resume = !!streamer?.running;
       if (resume) {
         streamer!.stop();
         await streamer!.drain();
       }
       try {
-        log(`> ${line.trim().slice(0, 160)}`);
+        if (!opts?.quiet) log(`> ${line.trim().slice(0, 160)}`);
         return await serial.requestJson(line.endsWith('\n') ? line : `${line}\n`, 3000);
       } finally {
         if (resume && streamer) streamer.start(streamFps);
@@ -211,6 +329,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
         set({ baud: serial.baud });
         streamFps = fps;
         streamGetFrame = getFrame ?? null;
+        lastStream = { leds, fps, getFrame, opts };
         streamer = new Tpm2Streamer(
           serial,
           () => (streamGetFrame ? streamGetFrame() : engine.frame),
@@ -251,6 +370,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
 
     async stopStream() {
       if (!streamer) return;
+      lastStream = null;
       set({ busy: true });
       streamer.stop();
       await streamer.drain();
