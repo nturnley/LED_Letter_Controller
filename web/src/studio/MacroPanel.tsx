@@ -14,8 +14,8 @@ export function MacroPanel({ model }: { model: SignModel }) {
   const set = useStudio((s) => s.set);
   const [kind, setKind] = useState<Kind>('typewriter');
   const [append, setAppend] = useState(false);
-  const [color, setColor] = useState<Vec3>([255, 40, 30]);
-  const [color2, setColor2] = useState<Vec3>([20, 200, 60]);
+  const [color, setColor] = useState<Vec3>([255, 0, 0]);
+  const [color2, setColor2] = useState<Vec3>([0, 255, 0]);
   const [stepS, setStepS] = useState(0.6);
   const [order, setOrder] = useState<'reading' | 'reverse' | 'random'>('reading');
   const [ending, setEnding] = useState<'hold' | 'flash'>('flash');

@@ -426,6 +426,7 @@ async function mcp() {
     'remap_set',
   );
   tool('serial_baud', 'Set the speed the web app opens the USB port at (must match the controller) and reconnect.', { baud: z.number().int() }, 'set_serial_baud');
+  tool('show_map_colors', 'Replace exact colours everywhere in the Studio show, e.g. pairs [[[255,40,30],[255,0,0]]]. Then call push_show to save it to the controller.', { pairs: z.array(z.array(z.array(z.number()))) }, 'show_map_colors');
   tool('push_show', 'Do what the big Push show button does: save every preset and the playlist to the controller memory over USB, start it, and set it as the boot preset so it plays after a power cycle (verified by read-back).', {}, 'push_and_boot');
   tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
   tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');

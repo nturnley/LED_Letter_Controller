@@ -9,6 +9,7 @@ import { PATTERNS, type PatternParams } from '../sim/letterTest';
 import { CUSTOM_PREFIX, definePattern, removePattern, useCustomPatterns } from '../sim/customPatterns';
 import type { CustomPatternSpec } from '../sim/expr';
 import { clearErrors, useErrors } from '../state/errors';
+import { mapShowColors } from '../studio/recolor';
 import { pushShowToController } from '../hardware/pushShow';
 import { isPrivateIp } from '../state/deviceMemory';
 import { useControllerLink } from '../state/autoConnect';
@@ -176,6 +177,13 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     }
     await sleep(700);
     return stateSnapshot();
+  },
+  async show_map_colors(p) {
+    const pairs = (p.pairs as [number[], number[]][]).map(([a, b]) => [a, b] as [Vec3, Vec3]);
+    if (!pairs.length || pairs.some(([a, b]) => a.length !== 3 || b.length !== 3 || [...a, ...b].some((v) => !Number.isInteger(v) || v < 0 || v > 255))) throw new Error('pairs must be [[r,g,b],[r,g,b]] with whole numbers 0-255');
+    const { choreo, changed } = mapShowColors(useStudio.getState().project.choreo, pairs);
+    useStudio.getState().update((pr) => ({ ...pr, choreo }));
+    return { changed };
   },
   async push_and_boot() {
     if (!modelRef) throw new Error('sign not loaded');
