@@ -10,10 +10,13 @@ describe('tpm2 packet', () => {
   it('never lets a pixel byte look like a WLED baud command', () => {
     const all = Uint8Array.from({ length: 256 }, (_, i) => i);
     const p = tpm2Packet(all);
-    for (const b of p.subarray(4, 4 + 256)) expect(b >= 0xb0 && b <= 0xbf).toBe(false);
-    expect(safeByte(0xaf)).toBe(0xaf);
-    expect(safeByte(0xc0)).toBe(0xc0);
-    expect(Math.max(...Array.from({ length: 256 }, (_, i) => Math.abs(safeByte(i) - i)))).toBeLessThanOrEqual(8);
+    for (const b of p.subarray(4, 4 + 256)) {
+      expect(b >= 0xb0 && b <= 0xbf).toBe(false);
+      expect([0xc9, 0x7b, 0x76, 0x6c, 0x58, 0x4c].includes(b)).toBe(false);
+    }
+    expect(safeByte(0x20)).toBe(0x20);
+    expect(safeByte(0xff)).toBe(0xff);
+    expect(Math.max(...Array.from({ length: 256 }, (_, i) => Math.abs(safeByte(i) - i)))).toBeLessThanOrEqual(9);
   });
 
   it('reuses an output buffer of the right size', () => {

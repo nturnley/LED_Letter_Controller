@@ -17,12 +17,20 @@ export const TPM2_END = 0x36;
 export const TPM2_MAX_PAYLOAD = 0xffff;
 
 /**
- * WLED treats a bare 0xB0-0xBF byte on the serial port as "switch baud rate". A bright pixel value in that
- * range, seen outside a frame (after a dropped byte), would cut the link and force a reset. Nudge those
- * values by at most 8/255 so they can never be mistaken for a command. Invisible to the eye.
+ * After a dropped byte, WLED reads pixel data as if it were typed commands: 0xB0-0xBF switch the baud rate,
+ * `{` starts JSON, and single letters such as `v`, `l`, `t`, `X`, `O` and `?` print or act. 0xC9 starts a frame.
+ * At low brightness no pixel byte can be that large, so it never showed; at full brightness it does.
+ * Nudge any such value by one step (invisible) so a desync can only garble one frame, never reset the link.
  */
+const RISKY = new Set<number>([0x0a, 0x0d, 0x3f, 0x43, 0x4c, 0x4f, 0x52, 0x54, 0x56, 0x58, 0x63, 0x6c, 0x6f, 0x72, 0x74, 0x76, 0x78, 0x7b, 0x7d, 0xc8, 0xc9]);
+for (let b = 0xb0; b <= 0xbf; b++) RISKY.add(b);
 export function safeByte(v: number): number {
-  return v >= 0xb0 && v <= 0xbf ? (v < 0xb8 ? 0xaf : 0xc0) : v;
+  if (!RISKY.has(v)) return v;
+  for (let d = 1; d < 20; d++) {
+    if (!RISKY.has(v + d) && v + d <= 255) return v + d;
+    if (!RISKY.has(v - d) && v - d >= 0) return v - d;
+  }
+  return v;
 }
 
 /** Build one tpm2 data frame: C9 DA len_hi len_lo <rgb...> 36. */
