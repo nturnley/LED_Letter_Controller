@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useHardware } from '../hardware/useHardware';
 import { serialSupported } from '../hardware/webSerial';
-import { forgetController, loadController, probeController, rememberController, type Reach, type RememberedController } from './deviceMemory';
+import { forgetController, loadController, onRemembered, probeController, rememberController, type Reach, type RememberedController } from './deviceMemory';
 
 interface ControllerLink {
   remembered: RememberedController | null;
@@ -27,6 +27,8 @@ export const useControllerLink = create<ControllerLink>()((set) => ({
     set({ remembered: null, reach: 'unknown', auto: 'idle', detail: '' });
   },
 }));
+
+onRemembered(() => useControllerLink.setState({ remembered: loadController() }));
 
 let started = false;
 

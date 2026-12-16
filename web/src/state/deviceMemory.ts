@@ -64,7 +64,15 @@ export function rememberController(c: { ip: string; name?: string; mac?: string 
   } catch {
     /* storage blocked */
   }
+  for (const f of listeners) f();
   return true;
+}
+
+const listeners = new Set<() => void>();
+/** Called whenever a controller address is saved. */
+export function onRemembered(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
 }
 
 export function forgetController(): void {
