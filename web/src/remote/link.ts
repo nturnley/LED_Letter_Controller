@@ -9,6 +9,7 @@ import { PATTERNS, type PatternParams } from '../sim/letterTest';
 import { CUSTOM_PREFIX, definePattern, removePattern, useCustomPatterns } from '../sim/customPatterns';
 import type { CustomPatternSpec } from '../sim/expr';
 import { clearErrors, useErrors } from '../state/errors';
+import { useControllerLink } from '../state/autoConnect';
 import { resolveOrder } from '../sign/layout';
 import { hopLengths, suggestOrder } from '../sign/remap';
 import type { LetterOverride, Vec3 } from '../types';
@@ -83,6 +84,8 @@ function stateSnapshot() {
       estimatedAmps: { now: Number(t.snapshot.ampsNow.toFixed(2)), peak: Number(t.snapshot.ampsPeak.toFixed(2)) },
       checked: Object.keys(t.verdicts).length,
     },
+    savedController: useControllerLink.getState().remembered,
+    autoConnect: { auto: useControllerLink.getState().auto, reach: useControllerLink.getState().reach, detail: useControllerLink.getState().detail },
     customPatterns: useCustomPatterns.getState().specs.map((x) => x.id),
     errors: useErrors.getState().list.slice(-5).map((e) => `${e.at.slice(11, 19)} ${e.where}: ${e.message}`),
     log: hw.log.slice(-40),

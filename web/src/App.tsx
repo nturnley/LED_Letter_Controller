@@ -15,6 +15,7 @@ import { HardwarePanel } from './ui/HardwarePanel';
 import { HardwareSetupModal } from './ui/HardwareSetupModal';
 import { SignPanel } from './ui/SignPanel';
 import { TestPanel } from './ui/TestPanel';
+import { useAutoConnect } from './state/autoConnect';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { WiringPanel } from './ui/WiringPanel';
 
@@ -43,6 +44,7 @@ export default function App() {
   useManifest();
   const model = useSignModel();
   useRemoteLink(model);
+  useAutoConnect();
   const panel = useStudio((s) => s.panel);
   const setPanel = useStudio((s) => s.setPanel);
   const manifestError = useStudio((s) => s.manifestError);

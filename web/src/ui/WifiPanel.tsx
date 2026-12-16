@@ -1,4 +1,5 @@
 import { Eye, EyeOff, RefreshCw, Wifi } from 'lucide-react';
+import { useControllerLink } from '../state/autoConnect';
 import { useState } from 'react';
 import { ImprovClient, type WifiNetwork } from '../hardware/improv';
 import { serial, useHardware } from '../hardware/useHardware';
@@ -24,6 +25,9 @@ export function WifiPanel() {
   const [urls, setUrls] = useState<string[]>([]);
 
   const disabled = !hw.connected || hw.streaming || hw.busy || working !== null;
+  const remembered = useControllerLink((c) => c.remembered);
+  const forget = useControllerLink((c) => c.forget);
+  const autoDetail = useControllerLink((c) => c.detail);
   const knownIp = hw.info?.ip && hw.info.ip !== '0.0.0.0' ? hw.info.ip : null;
 
   const scan = async () => {
@@ -49,6 +53,8 @@ export function WifiPanel() {
         setMessage({ kind: 'info', text: s === 'connecting' ? `Joining “${ssid.trim()}”…` : 'Joined. Waiting for its address…' }),
       );
       setUrls(result.filter((u) => /^https?:\/\//i.test(u)));
+      const ip = result.map((u) => /(\d{1,3}(?:\.\d{1,3}){3})/.exec(u)?.[1]).find(Boolean);
+      if (ip) useControllerLink.getState().remember({ ip });
       setMessage({ kind: 'ok', text: result.length ? 'The controller joined the network.' : 'The controller joined the network (no address reported).' });
       setPassword('');
       void hw.refreshInfo();
@@ -72,6 +78,13 @@ export function WifiPanel() {
           ) : (
             'Not on a Wi-Fi network (or running its own access point).'
           )}
+        </p>
+      )}
+      {remembered && (
+        <p className="text-[11px] text-zinc-400" data-testid="remembered">
+          Remembered controller: <b>{remembered.ip}</b>{remembered.name ? ` (${remembered.name})` : ''} · tried first on every visit.{' '}
+          <button type="button" className="underline hover:text-white" onClick={() => forget()}>Forget</button>
+          {autoDetail && <span className="block text-zinc-500">{autoDetail}</span>}
         </p>
       )}
       <div className="flex items-center gap-1">

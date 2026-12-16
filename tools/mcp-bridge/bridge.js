@@ -66,7 +66,8 @@ const BACKUP_DIR = join(homedir(), '.led-letter-backups');
 
 async function deviceOp(params, call) {
   const st = params.ip ? { controller: { ip: params.ip } } : await call('get_state', {}, 8000);
-  const ip = st?.controller?.ip;
+  // Prefer what the controller reports over USB; fall back to the address the browser remembered in its cookie.
+  const ip = isPrivate(st?.controller?.ip) ? st.controller.ip : st?.savedController?.ip;
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP (pass ip, or connect the app so it can report it)");
   const base = `http://${ip}`;
   const get = async (file) => {
@@ -122,10 +123,38 @@ async function deviceOp(params, call) {
     await fetch(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"rb":true}', signal: AbortSignal.timeout(5000) }).catch(() => {});
     return { baud, rebooting: true };
   }
+  if (action === 'verify_wifi') {
+    // Proves Wi-Fi is stored on the board: note the network, reboot, and wait for it to rejoin on its own.
+    const cfg = JSON.parse(await get('json/cfg'));
+    const ssids = (cfg.nw?.ins ?? []).map((n) => n.ssid).filter(Boolean);
+    if (!ssids.length) throw new Error('no Wi-Fi network is stored on the controller');
+    let before;
+    try {
+      const r = await fetch(`${base}/json/info`, { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      before = await r.json();
+    } catch (e) {
+      throw new Error(`the controller is not answering at ${ip} right now (${e.message}); cannot run the check`);
+    }
+    await fetch(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"rb":true}', signal: AbortSignal.timeout(5000) }).catch(() => {});
+    const t0 = Date.now();
+    await new Promise((r) => setTimeout(r, 6000));
+    for (;;) {
+      try {
+        const info = await (await fetch(`${base}/json/info`, { signal: AbortSignal.timeout(2500) })).json();
+        if (info.uptime < before.uptime) {
+          const same = info.wifi?.bssid === undefined || info.wifi.bssid === before.wifi?.bssid;
+          return { stored: ssids, rejoined: true, ip, seconds: Math.round((Date.now() - t0) / 1000), uptimeAfter: info.uptime, sameAccessPoint: same };
+        }
+      } catch { /* still booting */ }
+      if (Date.now() - t0 > (params.timeoutS ?? 60) * 1000) throw new Error(`the controller did not come back on Wi-Fi at ${ip} within ${params.timeoutS ?? 60}s: the network may not have been stored`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
   if (action === 'files') {
     return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
   }
-  throw new Error('action must be backup, save_project, load_project, set_baud or files');
+  throw new Error('action must be backup, save_project, load_project, set_baud, verify_wifi or files');
 }
 
 // --------------------------------------------------------------------------------------- daemon
@@ -293,8 +322,8 @@ async function mcp() {
   );
   tool(
     'device',
-    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), set_baud (backs up, sets the controller\'s own USB serial speed, verifies, reboots), files (list files on the controller).',
-    { action: z.enum(['backup', 'save_project', 'load_project', 'files', 'set_baud']), ip: z.string().optional(), baud: z.number().int().optional() },
+    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), set_baud (backs up, sets the controller\'s own USB serial speed, verifies, reboots), verify_wifi (reboots it and confirms it rejoins Wi-Fi by itself, proving the network is stored on the board), files (list files on the controller).',
+    { action: z.enum(['backup', 'save_project', 'load_project', 'files', 'set_baud', 'verify_wifi']), ip: z.string().optional(), baud: z.number().int().optional() },
     async (args) => run('device', args, 40000),
   );
   tool(

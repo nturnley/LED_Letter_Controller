@@ -95,6 +95,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     st = (await open()).result;
     check('corrupt project storage falls back to a new project', st.app.signLetters > 0);
 
+    // ---- remembered controller address (cookie)
+    st = (await call('get_state')).result;
+    check('no controller remembered at first', st.savedController === null);
+    await ctx.addCookies([{ name: 'led_controller', value: encodeURIComponent(JSON.stringify({ ip: '192.168.10.42', name: 'WLED-Gledopto', at: 'x' })), url: `http://localhost:${WPORT}/` }]);
+    st = (await open()).result;
+    check('the cookie is read on load', st.savedController?.ip === '192.168.10.42', JSON.stringify(st.savedController));
+    check('auto-connect ran and reported', ['none', 'usb', 'wifi'].includes(st.autoConnect.auto), JSON.stringify(st.autoConnect));
+    await ctx.clearCookies();
+    await ctx.addCookies([{ name: 'led_controller', value: encodeURIComponent(JSON.stringify({ ip: '8.8.8.8' })), url: `http://localhost:${WPORT}/` }]);
+    await page.evaluate(() => localStorage.removeItem('led-letter-studio:controller'));
+    st = (await open()).result;
+    check('a public address in the cookie is ignored', st.savedController === null, JSON.stringify(st.savedController));
+
     // ---- error boundary
     await call('set_tab', { tab: 'test' });
     await page.evaluate(() => { localStorage.setItem('led-letter-studio:test', JSON.stringify({ state: { pattern: 'walk', picked: ['0-0'] }, version: 1 })); });

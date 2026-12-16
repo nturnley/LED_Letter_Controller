@@ -3,6 +3,7 @@ import { engine } from '../sim/engine';
 import { runQueue, type QueueItem } from './commandQueue';
 import { HealthTracker, type HealthSample, type HealthStatus } from './health';
 import { tpm2Packet } from './tpm2';
+import { isPrivateIp, rememberController } from '../state/deviceMemory';
 import { preferredBaud, serialSupported, Tpm2Streamer, WebSerialManager, type WledInfo, type WledReply } from './webSerial';
 
 export const serial = new WebSerialManager();
@@ -62,6 +63,11 @@ interface HardwareState {
   setFlashSettle(ms: number): void;
 }
 
+/** Remember the controller's Wi-Fi address whenever it reports one. */
+function noteInfo(info: WledInfo | null | undefined): void {
+  if (info && isPrivateIp(info.ip)) rememberController({ ip: info.ip, name: info.name, mac: info.mac });
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -93,6 +99,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       const r = await get().request('{"v":true}', { quiet: true });
       sample = { ok: true, live: r.info?.live, uptime: r.info?.uptime };
       set((st) => ({ info: r.info ?? st.info, state: r.state ?? st.state }));
+      noteInfo(r.info);
     } catch {
       sample = { ok: false };
     } finally {
@@ -241,6 +248,7 @@ export const useHardware = create<HardwareState>()((set, get) => {
       try {
         const reply = await serial.fetchStateInfo();
         set({ info: reply.info ?? null, state: reply.state ?? null, error: null });
+        noteInfo(reply.info);
         log(`WLED ${reply.info?.ver ?? '?'} · ${reply.info?.leds?.count ?? '?'} LEDs · max ${reply.info?.leds?.maxseg ?? '?'} segments`);
       } catch (e) {
         set({ error: errText(e) });

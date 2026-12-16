@@ -15,8 +15,17 @@ const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  
 // --- fake WLED
 const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: { ins: [{ ssid: 'x' }] } })], ['/presets.json', '{"0":{}}']]);
 let corrupt = false;
+let bootAt = Date.now() - 50000;
+let noWifi = false;
+let comesBack = true;
 const wled = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
+  if (url.pathname === '/json/info') {
+    if (!comesBack && Date.now() - bootAt < 1e9 && globalThis.__rebooted) { res.statusCode = 503; return res.end('down'); }
+    return res.end(JSON.stringify({ uptime: Math.floor((Date.now() - bootAt) / 1000), wifi: { bssid: 'AA' } }));
+  }
+  if (url.pathname === '/json/state' && req.method === 'POST') { globalThis.__rebooted = true; bootAt = Date.now(); return res.end('{"success":true}'); }
   if (req.method === 'POST' && url.pathname === '/upload') {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -88,6 +97,16 @@ try {
   r = await call('device', { action: 'load_project' });
   check('a missing file gives a clear error', !!r.error && /404|HTTP/.test(r.error), r.error ?? '');
 
+  r = await call('device', { action: 'verify_wifi', timeoutS: 30 });
+  check('verify_wifi: reboots and sees the controller rejoin by itself', r.result?.rejoined === true && r.result.stored[0] === 'Resnet', r.error ?? JSON.stringify(r.result));
+  noWifi = true;
+  r = await call('device', { action: 'verify_wifi' });
+  check('verify_wifi: refuses when no network is stored', /no Wi-Fi network is stored/.test(r.error ?? ''), r.error ?? '');
+  noWifi = false;
+  comesBack = false;
+  r = await call('device', { action: 'verify_wifi', timeoutS: 9 });
+  check('verify_wifi: reports a controller that never comes back', /did not come back|not answering/.test(r.error ?? ''), r.error ?? '');
+  comesBack = true;
   r = await call('device', { action: 'backup', ip: '8.8.8.8' });
   check('a public IP is refused', /LAN IP/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'wipe' });
