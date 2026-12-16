@@ -139,12 +139,24 @@ export function TestPanel({ model }: { model: SignModel }) {
   const indicesRef = useRef(new Int32Array(0));
   indicesRef.current = indices;
   const concat = useRef(new Uint8Array(0));
-  /** The picked letters' pixels from the shared frame, joined into one string in wiring order. */
+  const wire = useRef(new Uint8Array(0));
+  /** The picked letters' pixels from the shared frame, joined into one string in wiring order (used for the current estimate). */
   const sliceFrame = () => {
     const L = live.current;
     if (concat.current.length !== L.ctx.n * 3) concat.current = new Uint8Array(L.ctx.n * 3);
     for (const sg of L.segs) concat.current.set(engine.frame.subarray(sg.range.start * 3, sg.range.stop * 3), sg.offset * 3);
     return concat.current;
+  };
+  /** How many pixels a streamed frame must span: a tpm2 frame always starts at pixel 0, so it runs up to the last picked pixel. */
+  const spanOf = () => Math.max(0, ...live.current.segs.map((sg) => sg.range.stop));
+  /** The frame as the controller needs it: every picked letter at its real pixel position, everything else black. */
+  const wireFrame = () => {
+    const L = live.current;
+    const span = spanOf();
+    if (wire.current.length !== span * 3) wire.current = new Uint8Array(span * 3);
+    else wire.current.fill(0);
+    for (const sg of L.segs) wire.current.set(engine.frame.subarray(sg.range.start * 3, sg.range.stop * 3), sg.range.start * 3);
+    return wire.current;
   };
 
   useEffect(() => {
@@ -204,8 +216,9 @@ export function TestPanel({ model }: { model: SignModel }) {
   }, [autoRead, hw.connected]);
 
   const deviceCount = hw.info?.leds?.count;
-  const budget = streamBudget(n, fps, serial.baud);
-  const frameBytes = n * 3 + 5;
+  const span = Math.max(n, spanOf());
+  const budget = streamBudget(span, fps, serial.baud);
+  const frameBytes = span * 3 + 5;
   const maxFps = serial.baud / 10 / Math.max(frameBytes, 1);
   const st = hw.streamStats;
 
@@ -222,9 +235,9 @@ export function TestPanel({ model }: { model: SignModel }) {
     const usable = Math.max(1, Math.floor(maxFps * 0.9));
     if (fps > usable) {
       setFps(usable);
-      setNote(`${fps} fps does not fit through ${serial.baud} baud with ${n} LEDs, so the rate was lowered to ${usable} fps.`);
+      setNote(`${fps} fps does not fit through ${serial.baud} baud with ${span} pixels, so the rate was lowered to ${usable} fps.`);
     }
-    await hw.startStream(n, Math.min(fps, usable), sliceFrame, { escalate: false });
+    await hw.startStream(span, Math.min(fps, usable), wireFrame, { escalate: false });
   };
 
   testActions.current = { start: () => startSend(), stop: () => hw.stopStream(), wled: (k) => wledSide(k) };
@@ -232,14 +245,14 @@ export function TestPanel({ model }: { model: SignModel }) {
   const wledSide = async (kind: 'white' | 'rainbow' | 'off') => {
     setNote(null);
     if (hw.streaming) await hw.stopStream();
-    const seg = { id: 0, start: 0, stop: n, col: [[255, 255, 255]], fx: kind === 'rainbow' ? 9 : 0, sx: 128 };
-    const body = kind === 'off' ? { on: false, v: true } : { on: true, bri: 128, lor: 0, seg: [seg], v: true };
+    const segs = live.current.segs.map((sg, i) => ({ id: i, start: sg.range.start, stop: sg.range.stop, col: [[255, 255, 255]], fx: kind === 'rainbow' ? 9 : 0, sx: 128 }));
+    const body = kind === 'off' ? { on: false, v: true } : { on: true, bri: 128, lor: 0, seg: segs, v: true };
     try {
       await hw.request(JSON.stringify(body));
       setNote(
         kind === 'off'
           ? 'Sent “off” through WLED itself.'
-          : `Asked WLED itself (no USB streaming) to show ${kind === 'white' ? 'solid white' : 'the Rainbow effect'} on LEDs 0–${n - 1}. If this works but streaming does not, the problem is the serial link, not the strip.`,
+          : `Asked WLED itself (no USB streaming) to show ${kind === 'white' ? 'solid white' : 'the Rainbow effect'} on the picked letters. If this works but streaming does not, the problem is the serial link, not the strip.`,
       );
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
