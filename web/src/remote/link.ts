@@ -9,6 +9,8 @@ import { PATTERNS, type PatternParams } from '../sim/letterTest';
 import { CUSTOM_PREFIX, definePattern, removePattern, useCustomPatterns } from '../sim/customPatterns';
 import type { CustomPatternSpec } from '../sim/expr';
 import { clearErrors, useErrors } from '../state/errors';
+import { setBootPreset } from '../hardware/bootPreset';
+import { isPrivateIp } from '../state/deviceMemory';
 import { useControllerLink } from '../state/autoConnect';
 import { resolveOrder } from '../sign/layout';
 import { hopLengths, suggestOrder } from '../sign/remap';
@@ -174,6 +176,21 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     }
     await sleep(700);
     return stateSnapshot();
+  },
+  async push_and_boot() {
+    if (!modelRef) throw new Error('sign not loaded');
+    const hw = useHardware.getState();
+    const choreo = useStudio.getState().project.choreo;
+    const show = compileShow(choreo, modelRef.map, modelRef.profile, hw.info?.leds?.maxseg);
+    const items = showCommandLines(show);
+    items.push({ line: jsonLine({ ps: show.playlist.id }), label: 'Starting the show', flash: false });
+    const ok = await hw.push(items);
+    if (!ok) throw new Error(useHardware.getState().error ?? 'push failed');
+    await hw.refreshInfo();
+    const info = useHardware.getState().info;
+    const ip = isPrivateIp(info?.ip) ? info!.ip : useControllerLink.getState().remembered?.ip;
+    const boot = ip ? await setBootPreset(ip, show.playlist.id) : { ok: false, via: 'none', message: 'no Wi-Fi address known' };
+    return { pushed: true, presets: show.presets.length, playlist: show.playlist.id, boot };
   },
   async set_serial_baud(p) {
     const { BAUD_CHOICES, setPreferredBaud } = await import('../hardware/webSerial');

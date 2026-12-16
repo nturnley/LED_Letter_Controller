@@ -151,10 +151,36 @@ async function deviceOp(params, call) {
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
+  if (action === 'set_boot') return setBootPreset(ip, Number(params.ps));
   if (action === 'files') {
     return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
   }
-  throw new Error('action must be backup, save_project, load_project, set_baud, verify_wifi or files');
+  throw new Error('action must be backup, save_project, load_project, set_baud, verify_wifi, set_boot or files');
+}
+
+/**
+ * Make the controller start a preset (or playlist) by itself at power-on: sets WLED's boot preset (cfg def.ps),
+ * reads it back, and checks that preset really is stored in the controller's flash. A backup is taken first.
+ */
+export async function setBootPreset(ip, ps, fetchFn = fetch) {
+  if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
+  if (!Number.isInteger(ps) || ps < 1 || ps > 250) throw new Error('preset id must be a whole number from 1 to 250');
+  const base = `http://${ip}`;
+  const getJson = async (file) => {
+    const r = await fetchFn(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
+    return r.json();
+  };
+  const presets = await getJson('presets.json');
+  if (!presets[String(ps)]) throw new Error(`preset ${ps} is not stored on the controller yet (push the show first)`);
+  const before = await getJson('json/cfg');
+  mkdirSync(join(BACKUP_DIR, 'boot'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(BACKUP_DIR, 'boot', `cfg-${Date.now()}.json`), JSON.stringify(before), { mode: 0o600 });
+  const r = await fetchFn(`${base}/json/cfg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ def: { ps, on: true } }), signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`cfg write failed: HTTP ${r.status}`);
+  const after = await getJson('json/cfg');
+  if (after.def?.ps !== ps) throw new Error(`controller reports boot preset ${after.def?.ps}, expected ${ps}`);
+  return { bootPreset: ps, was: before.def?.ps ?? 0, presetName: presets[String(ps)].n ?? null, verified: true };
 }
 
 // --------------------------------------------------------------------------------------- daemon
@@ -183,6 +209,28 @@ async function serve() {
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
+    // The one thing a page may ask directly: set the boot preset. Only from an allowlisted origin, only on a LAN address.
+    if (req.url === '/app/boot-preset') {
+      const origin = req.headers.origin ?? '';
+      if (!ORIGINS.has(origin)) return send(403, { error: 'origin not allowed' });
+      const cors = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-allow-private-network': 'true', vary: 'origin' };
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+      if (req.method !== 'POST') { res.writeHead(405, cors); return res.end(); }
+      let raw = '';
+      req.on('data', (c) => { raw += c; if (raw.length > 2000) req.destroy(); });
+      req.on('end', async () => {
+        let out;
+        try {
+          const b = JSON.parse(raw);
+          out = { code: 200, body: { result: await setBootPreset(String(b.ip), Number(b.ps)) } };
+        } catch (e) {
+          out = { code: 200, body: { error: e instanceof Error ? e.message : String(e) } };
+        }
+        res.writeHead(out.code, { ...cors, 'content-type': 'application/json' });
+        res.end(JSON.stringify(out.body));
+      });
+      return;
+    }
     if (req.headers.origin) return send(403, { error: 'browser requests are not allowed' });
     if (req.headers['x-bridge-token'] !== token) return send(401, { error: 'bad or missing x-bridge-token' });
     if (req.method === 'GET' && req.url === '/status') return send(200, { appConnected: !!app && app.readyState === 1, app: appInfo });
@@ -322,8 +370,8 @@ async function mcp() {
   );
   tool(
     'device',
-    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), set_baud (backs up, sets the controller\'s own USB serial speed, verifies, reboots), verify_wifi (reboots it and confirms it rejoins Wi-Fi by itself, proving the network is stored on the board), files (list files on the controller).',
-    { action: z.enum(['backup', 'save_project', 'load_project', 'files', 'set_baud', 'verify_wifi']), ip: z.string().optional(), baud: z.number().int().optional() },
+    'Save to / restore from the controller itself. action: backup (copies the controller\'s cfg.json and presets.json to ~/.led-letter-backups, run this before changing LED or network settings), save_project (stores the sign project + custom patterns on the controller\'s flash and reads it back to verify), load_project (loads that bundle back into the app), set_baud (backs up, sets the controller\'s own USB serial speed, verifies, reboots), verify_wifi (reboots it and confirms it rejoins Wi-Fi by itself, proving the network is stored on the board), set_boot (ps = preset or playlist id: the controller starts it by itself at every power-on; verified), files (list files on the controller).',
+    { action: z.enum(['backup', 'save_project', 'load_project', 'files', 'set_baud', 'verify_wifi', 'set_boot']), ip: z.string().optional(), baud: z.number().int().optional(), ps: z.number().int().optional() },
     async (args) => run('device', args, 40000),
   );
   tool(
@@ -341,6 +389,7 @@ async function mcp() {
     'remap_set',
   );
   tool('serial_baud', 'Set the speed the web app opens the USB port at (must match the controller) and reconnect.', { baud: z.number().int() }, 'set_serial_baud');
+  tool('push_show', 'Do what the big Push show button does: save every preset and the playlist to the controller memory over USB, start it, and set it as the boot preset so it plays after a power cycle (verified by read-back).', {}, 'push_and_boot');
   tool('app_errors', 'Errors and crashes the web app recorded (render errors, uncaught errors, rejected promises).', {}, 'get_errors');
   tool('app_errors_clear', 'Clear the recorded errors.', {}, 'clear_errors');
   tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');

@@ -95,6 +95,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     st = (await open()).result;
     check('corrupt project storage falls back to a new project', st.app.signLetters > 0);
 
+    // ---- big push button
+    await call('set_tab', { tab: 'studio' });
+    await page.getByTestId('push-show').waitFor({ timeout: 4000 });
+    const btn = page.getByRole('button', { name: 'Push show to controller' });
+    check('big Push show button is at the bottom of the Studio tab and disabled without a controller', await btn.isDisabled());
+    const bb = await btn.boundingBox();
+    check('the button is large', bb.height >= 44 && bb.width >= 200, `${bb.width}x${bb.height}`);
+    r = await call('push_and_boot');
+    check('push without a connected controller fails clearly instead of hanging', !!r.error, r.error ?? '');
+
     // ---- remembered controller address (cookie)
     st = (await call('get_state')).result;
     check('no controller remembered at first', st.savedController === null);

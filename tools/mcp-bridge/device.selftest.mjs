@@ -15,12 +15,21 @@ const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  
 // --- fake WLED
 const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: { ins: [{ ssid: 'x' }] } })], ['/presets.json', '{"0":{}}']]);
 let corrupt = false;
+let cfgDef = { ps: 0, on: true };
+let rejectCfg = false;
 let bootAt = Date.now() - 50000;
 let noWifi = false;
 let comesBack = true;
 const wled = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
+  if (url.pathname === '/json/cfg' && req.method === 'POST') {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => { if (!rejectCfg) cfgDef = { ...cfgDef, ...JSON.parse(b).def }; res.statusCode = rejectCfg ? 500 : 200; res.end('{"success":true}'); });
+    return;
+  }
+  if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ def: cfgDef, nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
+  if (url.pathname === '/presets.json') return res.end(JSON.stringify({ 0: {}, 5: { n: 'Main_Show', playlist: {} } }));
   if (url.pathname === '/json/info') {
     if (!comesBack && Date.now() - bootAt < 1e9 && globalThis.__rebooted) { res.statusCode = 503; return res.end('down'); }
     return res.end(JSON.stringify({ uptime: Math.floor((Date.now() - bootAt) / 1000), wifi: { bssid: 'AA' } }));
@@ -107,6 +116,29 @@ try {
   r = await call('device', { action: 'verify_wifi', timeoutS: 9 });
   check('verify_wifi: reports a controller that never comes back', /did not come back|not answering/.test(r.error ?? ''), r.error ?? '');
   comesBack = true;
+  r = await call('device', { action: 'set_boot', ps: 5 });
+  check('set_boot saves and reads back the boot preset', r.result?.verified === true && cfgDef.ps === 5 && r.result.presetName === 'Main_Show', r.error ?? JSON.stringify(r.result));
+  r = await call('device', { action: 'set_boot', ps: 9 });
+  check('set_boot refuses a preset that is not stored', /not stored/.test(r.error ?? '') && cfgDef.ps === 5, r.error ?? '');
+  r = await call('device', { action: 'set_boot', ps: 0 });
+  check('set_boot refuses a bad id', /1 to 250/.test(r.error ?? ''), r.error ?? '');
+  rejectCfg = true;
+  r = await call('device', { action: 'set_boot', ps: 5 });
+  check('set_boot reports a rejected write', /cfg write failed/.test(r.error ?? ''), r.error ?? '');
+  rejectCfg = false;
+  const page = (origin, body, method = 'POST') => new Promise((resolve) => {
+    const rq = http.request({ host: '127.0.0.1', port: PORT, path: '/app/boot-preset', method, headers: { origin, 'content-type': 'application/json' } }, (rs) => { let t = ''; rs.on('data', (c) => (t += c)); rs.on('end', () => resolve({ code: rs.statusCode, headers: rs.headers, body: t })); });
+    rq.end(body);
+  });
+  cfgDef = { ps: 0, on: true };
+  let pr = await page('http://localhost:5173', JSON.stringify({ ip: wledAddr, ps: 5 }));
+  check('an allowed page can set the boot preset directly', JSON.parse(pr.body).result?.verified === true && cfgDef.ps === 5 && pr.headers['access-control-allow-origin'] === 'http://localhost:5173', pr.body);
+  pr = await page('http://localhost:5173', '', 'OPTIONS');
+  check('the browser preflight is answered (incl. private-network)', pr.code === 204 && pr.headers['access-control-allow-private-network'] === 'true');
+  pr = await page('https://evil.example', JSON.stringify({ ip: wledAddr, ps: 5 }));
+  check('any other website is refused', pr.code === 403);
+  pr = await page('http://localhost:5173', JSON.stringify({ ip: '8.8.8.8', ps: 5 }));
+  check('a page cannot aim it at a public address', /LAN IP/.test(JSON.parse(pr.body).error ?? ''), pr.body);
   r = await call('device', { action: 'backup', ip: '8.8.8.8' });
   check('a public IP is refused', /LAN IP/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'wipe' });

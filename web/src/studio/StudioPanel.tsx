@@ -7,6 +7,7 @@ import { effectName } from '../sim/effects';
 import { useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
 import type { ChoreoStep, SegmentGrouping, SpatialAxis } from '../types';
+import { PushShowButton } from './PushShowButton';
 import { Button, Field, NumberInput, Section, Select, Slider, Toggle } from '../ui/controls';
 import { blankStep, OFF, segState, stepId } from './macros';
 import { MacroPanel } from './MacroPanel';
@@ -246,6 +247,7 @@ export function StudioPanel({ model }: { model: SignModel }) {
       )}
 
       <MacroPanel model={model} />
+      <PushShowButton model={model} />
     </div>
   );
 }
