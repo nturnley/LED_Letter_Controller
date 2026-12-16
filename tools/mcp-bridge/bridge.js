@@ -218,6 +218,7 @@ async function mcp() {
     { action: z.enum(['info', 'state', 'reboot']), ip: z.string().optional() },
     async (args) => run('controller_http', args),
   );
+  tool('reload_app', 'Reload the web page (to pick up a new deploy). Afterwards call serial_connect to reopen the USB port.', {}, 'reload');
   tool('set_tab', 'Switch the app tab.', { tab: z.enum(['sign', 'wiring', 'studio', 'hardware', 'test']) }, 'set_tab');
 
   await server.connect(new StdioServerTransport());

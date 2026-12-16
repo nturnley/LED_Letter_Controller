@@ -106,6 +106,29 @@ describe('letter test patterns', () => {
     expect(celebrateTimeline(c, 1, 4 / 3 + FLASHES * 0.14 + 0.05).flashing).toBe(false);
   });
 
+  it('drift: each LED fades at its own rate through the palette, smoothly', () => {
+    const out = new Uint8Array(150);
+    renderPattern(out, ctx(50), 'drift', { ...p, master: 1 }, 10);
+    const colours = new Set(Array.from({ length: 50 }, (_, i) => `${out[i * 3]},${out[i * 3 + 1]},${out[i * 3 + 2]}`));
+    expect(colours.size).toBeGreaterThan(40); // a blur, not four flat colours
+    const before = Uint8Array.from(out);
+    renderPattern(out, ctx(50), 'drift', { ...p, master: 1 }, 10.05);
+    let maxStep = 0;
+    let moved = 0;
+    for (let i = 0; i < 150; i++) {
+      maxStep = Math.max(maxStep, Math.abs(out[i]! - before[i]!));
+      if (out[i] !== before[i]) moved++;
+    }
+    expect(maxStep).toBeLessThan(25); // 50 ms later nothing jumps
+    expect(moved).toBeGreaterThan(20);
+    // rates differ: two LEDs drift apart over time
+    const d = (t: number) => {
+      renderPattern(out, ctx(50), 'drift', { ...p, master: 1 }, t);
+      return [out[0], out[1], out[2], out[3], out[4], out[5]].join();
+    };
+    expect(d(0)).not.toBe(d(30));
+  });
+
   it('every pattern renders without throwing, including zero LEDs', () => {
     for (const info of PATTERNS) {
       renderPattern(new Uint8Array(150), ctx(50), info.id, DEFAULT_PARAMS, 1.234);

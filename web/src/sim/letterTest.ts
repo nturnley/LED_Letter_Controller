@@ -1,6 +1,6 @@
 /** Diagnostic patterns for exercising one letter's string. Pure: no React, no hardware. */
 
-export type PatternId = 'solid' | 'probe' | 'walk' | 'inspect' | 'firstN' | 'markers' | 'rainbow' | 'sweep' | 'checker' | 'fade' | 'ramp' | 'swap' | 'celebrate';
+export type PatternId = 'solid' | 'probe' | 'walk' | 'inspect' | 'firstN' | 'markers' | 'rainbow' | 'sweep' | 'checker' | 'fade' | 'ramp' | 'swap' | 'celebrate' | 'drift';
 
 export interface PatternParams {
   color: [number, number, number];
@@ -14,6 +14,11 @@ export interface PatternParams {
   probe: 0 | 1 | 2 | 3;
   axis: 'x' | 'y';
   neighbors: boolean;
+  /** Colours the drift pattern cycles through (default pink, blue, gold, red). */
+  palette?: [number, number, number][];
+  /** Slowest and fastest pixel, in palette cycles per second, for the drift pattern. */
+  rateMin?: number;
+  rateMax?: number;
 }
 
 export const DEFAULT_PARAMS: PatternParams = {
@@ -59,6 +64,7 @@ export const PATTERNS: PatternInfo[] = [
   { id: 'checker', label: 'Alternate blocks', expect: 'Blocks of N LEDs alternate red and blue. Shows grouping and finds pairs of LEDs that share data errors.' },
   { id: 'swap', label: 'Christmas swap', expect: 'Neighbouring letters alternate green and red and trade places every beat (speed 8 = once a second). With one letter picked it flips the whole letter between green and red.' },
   { id: 'celebrate', label: 'Silver & gold lap', expect: 'Neighbouring letters glow silver and gold. One pink light races around the outer edge of every letter in turn; when it finishes the lap, everything flashes pink 10 times quickly, then it starts again.' },
+  { id: 'drift', label: 'Colour drift (blur)', expect: 'Every LED slowly fades through pink, blue, gold and red, each at its own speed and starting point, so the letter becomes a soft blurry mix of all four colours that never repeats exactly.' },
   { id: 'fade', label: 'Breathing white', expect: 'All LEDs fade up and down together. Flicker, stepping or colour shifts at low brightness show a data or power problem.' },
   { id: 'ramp', label: 'Power ramp (to 100%)', expect: 'White steps up 10% every 2 s to full brightness, ignoring the brightness slider. Dimming, pink/yellow tint at the far end or a controller reset points to power problems.' },
 ];
@@ -98,6 +104,34 @@ export function celebrateTimeline(ctx: PatternContext, speed: number, t: number)
   if (c < lap) return { cycle, lap, flashing: false, racerAt: Math.floor(c * perSecond), flashOn: false };
   const f = (c - lap) % (FLASH_ON_S + FLASH_OFF_S);
   return { cycle, lap, flashing: true, racerAt: 0, flashOn: f < FLASH_ON_S };
+}
+
+export const DRIFT_PALETTE: [number, number, number][] = [
+  [255, 20, 147], // pink
+  [0, 60, 255], // blue
+  [255, 170, 0], // gold
+  [255, 0, 0], // red
+];
+
+/** Stable pseudo-random number in [0,1) for an index and a salt. */
+export function hash01(i: number, salt: number): number {
+  let x = (Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(salt + 7, 0x85ebca6b)) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) >>> 0;
+  x = Math.imul(x ^ (x >>> 12), 0x297a2d39) >>> 0;
+  return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
+}
+
+/** One LED's colour in the drift pattern: its own rate and starting point around the palette ring. */
+export function driftColor(i: number, t: number, palette: [number, number, number][], rateMin: number, rateMax: number): [number, number, number] {
+  const rate = rateMin + (rateMax - rateMin) * hash01(i, 1);
+  const pos = (hash01(i, 2) + t * rate) % 1;
+  const f = pos * palette.length;
+  const a = Math.floor(f) % palette.length;
+  const b = (a + 1) % palette.length;
+  const m = (1 - Math.cos((f - Math.floor(f)) * Math.PI)) / 2; // eased fade between neighbours
+  const A = palette[a]!;
+  const B = palette[b]!;
+  return [A[0] + (B[0] - A[0]) * m, A[1] + (B[1] - A[1]) * m, A[2] + (B[2] - A[2]) * m];
 }
 
 const MARKER_COLORS: [number, number, number][] = [
@@ -210,6 +244,11 @@ export function renderPattern(out: Uint8Array, ctx: PatternContext, id: PatternI
         }
       }
       void lap;
+      break;
+    }
+    case 'drift': {
+      const pal = p.palette?.length ? p.palette : DRIFT_PALETTE;
+      for (let i = 0; i < n; i++) put(out, i, driftColor(i, t, pal, p.rateMin ?? 0.04, p.rateMax ?? 0.22));
       break;
     }
     case 'fade': {

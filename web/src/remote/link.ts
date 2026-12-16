@@ -99,6 +99,11 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
   async get_log(p) {
     return useHardware.getState().log.slice(-Math.min(Number(p.lines ?? 60), 200));
   },
+  async reload() {
+    // Lets Claude pick up a fresh deploy. The USB port can be reopened afterwards without a click.
+    setTimeout(() => location.reload(), 300);
+    return { reloading: true };
+  },
   async set_tab(p) {
     useStudio.getState().setPanel(String(p.tab) as Panel);
     return { tab: p.tab };
