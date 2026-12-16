@@ -4,9 +4,9 @@ import { useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
 import type { ChoreoStep, SpatialAxis, Vec3 } from '../types';
 import { Button, ColorInput, Field, NumberInput, Section, Select, Toggle } from '../ui/controls';
-import { marquee, spatialWave, typewriter, wordPulse } from './macros';
+import { candyCane, marquee, spatialWave, typewriter, wordPulse } from './macros';
 
-type Kind = 'typewriter' | 'marquee' | 'words' | 'spatial';
+type Kind = 'typewriter' | 'marquee' | 'words' | 'spatial' | 'candy';
 
 export function MacroPanel({ model }: { model: SignModel }) {
   const choreo = useStudio((s) => s.project.choreo);
@@ -35,6 +35,8 @@ export function MacroPanel({ model }: { model: SignModel }) {
       steps = marquee(letters, { colorA: color, colorB: color2, bOff, stepS, cycles, transitionMs: 0 });
     } else if (kind === 'words') {
       steps = wordPulse(letters, { style, color, stepS: Math.max(stepS, 1.5), speed: style === 'pulse' ? 160 : 200, finale: true });
+    } else if (kind === 'candy') {
+      steps = candyCane({ durationS: Math.max(stepS, 20), reverse });
     } else {
       steps = spatialWave({ axis, reverse, color, background: [0, 0, 0], fx, speed: 120, durationS: Math.max(stepS, 6) });
     }
@@ -51,6 +53,7 @@ export function MacroPanel({ model }: { model: SignModel }) {
             ['marquee', 'Marquee'],
             ['words', 'Word pulse'],
             ['spatial', 'Spatial wave'],
+            ['candy', 'Candy cane'],
           ] as const
         ).map(([k, label]) => (
           <Button key={k} variant={kind === k ? 'primary' : 'default'} onClick={() => setKind(k)}>
@@ -95,7 +98,7 @@ export function MacroPanel({ model }: { model: SignModel }) {
       {kind === 'spatial' && (
         <>
           <Field label="Direction">
-            <Select value={axis} onChange={setAxis} options={[{ value: 'x', label: 'Left → right' }, { value: 'y', label: 'Bottom → top' }, { value: 'radial', label: 'Centre outward' }]} />
+            <Select value={axis} onChange={setAxis} options={[{ value: 'x', label: 'Left → right' }, { value: 'y', label: 'Bottom → top' }, { value: 'radial', label: 'Centre outward' }, { value: 'diag', label: 'Diagonal (slanted bars)' }]} />
           </Field>
           <Toggle label="Reverse direction" checked={reverse} onChange={setReverse} />
           <Field label="WLED effect">
@@ -104,6 +107,12 @@ export function MacroPanel({ model }: { model: SignModel }) {
           <p className="text-[11px] leading-snug text-amber-200/80">
             Uses real 3D positions through ledmap1.json, which you upload once on WLED's /edit page (Hardware tab → downloads).
           </p>
+        </>
+      )}
+      {kind === 'candy' && (
+        <>
+          <Toggle label="Slide the other way" checked={reverse} onChange={setReverse} />
+          <p className="text-[11px] leading-snug text-zinc-400">Slanted red and white bars that swirl across the whole sign. Pushing the show also sends the red/white palette and the diagonal map to the controller.</p>
         </>
       )}
       <Toggle label="Append to the current show" checked={append} onChange={setAppend} />

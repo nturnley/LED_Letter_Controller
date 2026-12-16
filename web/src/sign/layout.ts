@@ -411,12 +411,13 @@ export function buildPixelMap(
 }
 
 /** Logical->physical index order for a sweep along an axis (WLED ledmap "map" array). */
-export function spatialOrder(map: PixelMap, axis: 'x' | 'y' | 'radial', reverse: boolean): number[] {
+export function spatialOrder(map: PixelMap, axis: 'x' | 'y' | 'radial' | 'diag', reverse: boolean): number[] {
   const key = (i: number) => {
     const x = map.positions[i * 3]!;
     const y = map.positions[i * 3 + 1]!;
     if (axis === 'x') return x;
     if (axis === 'y') return y;
+    if (axis === 'diag') return x - y;
     return Math.hypot(x, y);
   };
   const order = Array.from({ length: map.total }, (_, i) => i).sort((a, b) => key(a) - key(b) || a - b);

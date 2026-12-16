@@ -1,12 +1,11 @@
 import { Loader2, Send } from 'lucide-react';
 import { useState } from 'react';
 import { compileShow } from '../hardware/wledCompiler';
-import { buildWiring, pushShowToController } from '../hardware/pushShow';
+import { buildWiring, bundleNow, pushShowToController } from '../hardware/pushShow';
 import { useHardware } from '../hardware/useHardware';
 import { isPrivateIp } from '../state/deviceMemory';
 import { useControllerLink } from '../state/autoConnect';
 import { useStudio } from '../state/store';
-import { useCustomPatterns } from '../sim/customPatterns';
 import type { SignModel } from '../state/useSignModel';
 
 type Step = { text: string; state: 'wait' | 'run' | 'ok' | 'fail' };
@@ -33,8 +32,7 @@ export function PushShowButton({ model, variant = 'show' }: { model: SignModel; 
       { text: "Matching the controller's outputs and wiring to this sign", state: 'wait' },
     ]);
     try {
-      const bundle = { format: 'led-letter-bundle', version: 1, savedAt: new Date().toISOString(), project: useStudio.getState().project, patterns: useCustomPatterns.getState().specs };
-      const out = await pushShowToController(show, ip, (t) => mark(0, 'run', t), buildWiring(model, show, bundle));
+      const out = await pushShowToController(show, ip, (t) => mark(0, 'run', t), buildWiring(model, show, bundleNow()));
       mark(0, out.saved ? 'ok' : 'fail', out.stored);
       mark(1, out.boot.ok ? 'ok' : 'fail', out.boot.message);
       mark(2, out.wiring.startsWith('NOT') || out.wiring === 'Not applied.' ? 'fail' : 'ok', out.wiring);

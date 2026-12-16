@@ -198,7 +198,7 @@ export async function applyWiring(ip, w, fetchFn = fetch) {
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
   if (!w || typeof w !== 'object') throw new Error('wiring must be an object');
   const base = `http://${ip}`;
-  const out = { outputs: 'unchanged', ledmap: null, project: null };
+  const out = { outputs: 'unchanged', ledmap: null, project: null, files: null };
   const getJson = async (file) => {
     const r = await fetchFn(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
@@ -253,6 +253,19 @@ export async function applyWiring(ip, w, fetchFn = fetch) {
     if (!Array.isArray(m) || !m.length || m.length > 4000 || m.some((v) => !Number.isInteger(v) || v < 0)) throw new Error('ledmap must be a list of pixel numbers');
     await putFile('/ledmap1.json', JSON.stringify({ map: m }));
     out.ledmap = `${m.length} pixels`;
+  }
+  if (w.files !== undefined) {
+    if (!Array.isArray(w.files) || w.files.length > 6) throw new Error('files must be a short list');
+    const done = [];
+    for (const f of w.files) {
+      // Only palettes and ledmaps: never config or Wi-Fi files.
+      if (!/^\/(palette|ledmap)[0-9]\.json$/.test(String(f?.name))) throw new Error(`file name not allowed: ${String(f?.name).slice(0, 40)}`);
+      const text = JSON.stringify(f.json);
+      if (!text || text.length > 20000) throw new Error(`${f.name}: too large`);
+      await putFile(f.name, text);
+      done.push(f.name);
+    }
+    out.files = done.join(', ');
   }
   if (w.bundle) {
     const text = JSON.stringify(w.bundle);

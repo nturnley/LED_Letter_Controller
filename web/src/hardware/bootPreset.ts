@@ -57,12 +57,14 @@ export interface PresetUpload {
 export interface WiringPayload {
   outputs: { pin: number; start: number; len: number }[];
   ledmap?: { map: number[] };
+  /** Extra files for the controller's flash (custom palettes), e.g. { name: '/palette0.json', json: ... }. */
+  files?: { name: string; json: unknown }[];
   bundle?: unknown;
 }
 
 export async function uploadPresets(ip: string, presets: Record<string, unknown>, boot: number, fetchFn: typeof fetch = fetch, wiring?: WiringPayload): Promise<PresetUpload> {
   if (!isPrivateIp(ip)) return { ok: false, reachedBridge: false, message: 'No Wi-Fi address known yet.' };
-  let j: { result?: { stored: number; verified: boolean; boot?: { bootPreset: number; verified: boolean }; wiring?: { outputs: string; ledmap: string | null; project: string | null } }; error?: string };
+  let j: { result?: { stored: number; verified: boolean; boot?: { bootPreset: number; verified: boolean }; wiring?: { outputs: string; ledmap: string | null; project: string | null; files?: string | null } }; error?: string };
   try {
     const r = await fetchFn(`http://127.0.0.1:${bridgePort()}/app/push-presets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ip, presets, boot, wiring }), signal: AbortSignal.timeout(40000) });
     j = await r.json();
@@ -75,7 +77,7 @@ export async function uploadPresets(ip: string, presets: Record<string, unknown>
       ok: !!b?.verified,
       reachedBridge: true,
       message: `${j.result.stored} presets stored and read back from the controller.`,
-      wiring: j.result.wiring ? [`outputs ${j.result.wiring.outputs}`, j.result.wiring.ledmap && `ledmap ${j.result.wiring.ledmap}`, j.result.wiring.project && `project saved (${j.result.wiring.project})`].filter(Boolean).join('; ') : undefined,
+      wiring: j.result.wiring ? [`outputs ${j.result.wiring.outputs}`, j.result.wiring.ledmap && `ledmap ${j.result.wiring.ledmap}`, j.result.wiring.files && `files ${j.result.wiring.files}`, j.result.wiring.project && `project saved (${j.result.wiring.project})`].filter(Boolean).join('; ') : undefined,
       boot: b?.verified ? { ok: true, via: 'bridge', message: `Boot preset ${b.bootPreset} saved on the controller and read back.` } : { ok: false, via: 'bridge', message: 'Presets stored, but the boot preset could not be confirmed.' },
     };
   }

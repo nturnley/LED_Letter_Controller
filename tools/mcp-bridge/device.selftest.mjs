@@ -161,6 +161,12 @@ try {
   check('wiring: the old cfg was backed up first', readdirSync(join(home, '.led-letter-backups', 'wiring')).length >= 1);
   r = await call('device', { action: 'push_presets', presets: show, wiring });
   check('wiring: pushing the same layout again changes nothing', r.result?.wiring?.outputs === 'unchanged', JSON.stringify(r.result?.wiring));
+  r = await call('device', { action: 'push_presets', presets: show, wiring: { ...wiring, files: [{ name: '/palette0.json', json: { palette: [0, 255, 0, 0, 255, 255, 255, 255] } }] } });
+  check('wiring: a custom palette file is stored and verified', files.get('/palette0.json') === '{"palette":[0,255,0,0,255,255,255,255]}' && /palette0/.test(r.result?.wiring?.files ?? ''), r.error ?? JSON.stringify(r.result?.wiring));
+  r = await call('device', { action: 'push_presets', presets: show, wiring: { ...wiring, files: [{ name: '/cfg.json', json: {} }] } });
+  check('wiring: only palette/ledmap files may be written (cfg.json refused)', /not allowed/.test(r.error ?? ''), r.error ?? '');
+  r = await call('device', { action: 'push_presets', presets: show, wiring: { ...wiring, files: [{ name: '/../palette0.json', json: {} }] } });
+  check('wiring: path tricks refused', /not allowed/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'push_presets', presets: show, wiring: { outputs: [{ pin: 16, start: 5, len: 10 }] } });
   check('wiring: a layout with a gap is refused', /follows the previous output/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'push_presets', presets: show, wiring: { outputs: [{ pin: 16, start: 0, len: 5000 }] } });

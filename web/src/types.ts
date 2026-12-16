@@ -108,9 +108,12 @@ export interface SegmentState {
   pal: number;
   rev: boolean;
   mi: boolean;
+  /** Extra WLED effect sliders/options (c1-c3, o1-o3) for effects that use them, e.g. Palette. */
+  opts?: { c1?: number; c2?: number; c3?: number; o1?: boolean; o2?: boolean; o3?: boolean };
 }
 
-export type SpatialAxis = 'x' | 'y' | 'radial';
+/** 'diag' sorts along x - y, so a sweep makes slanted bars (like a candy cane). */
+export type SpatialAxis = 'x' | 'y' | 'radial' | 'diag';
 
 export interface ChoreoStep {
   id: string;

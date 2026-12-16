@@ -11,7 +11,7 @@ import type { CustomPatternSpec } from '../sim/expr';
 import { clearErrors, useErrors } from '../state/errors';
 import { activityText, clearActivity, onActivity, useActivity } from '../state/activity';
 import { mapShowColors } from '../studio/recolor';
-import { pushShowToController } from '../hardware/pushShow';
+import { buildWiring, bundleNow, pushShowToController } from '../hardware/pushShow';
 import { isPrivateIp } from '../state/deviceMemory';
 import { useControllerLink } from '../state/autoConnect';
 import { resolveOrder } from '../sign/layout';
@@ -198,7 +198,7 @@ const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     const show = compileShow(useStudio.getState().project.choreo, modelRef.map, modelRef.profile, hw.info?.leds?.maxseg);
     const info = hw.info;
     const ip = isPrivateIp(info?.ip) ? info!.ip : useControllerLink.getState().remembered?.ip;
-    const out = await pushShowToController(show, ip);
+    const out = await pushShowToController(show, ip, () => {}, buildWiring(modelRef, show, bundleNow()));
     return { presets: show.presets.length, playlist: show.playlist.id, ...out };
   },
   async set_serial_baud(p) {

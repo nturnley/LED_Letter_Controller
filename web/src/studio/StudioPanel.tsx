@@ -172,7 +172,7 @@ export function StudioPanel({ model }: { model: SignModel }) {
                 <Select<SpatialAxis>
                   value={step.spatial.axis}
                   onChange={(axis) => updateStep(step.id, (s) => ({ ...s, spatial: { ...s.spatial!, axis } }))}
-                  options={[{ value: 'x', label: 'Left → right' }, { value: 'y', label: 'Bottom → top' }, { value: 'radial', label: 'Centre outward' }]}
+                  options={[{ value: 'x', label: 'Left → right' }, { value: 'y', label: 'Bottom → top' }, { value: 'radial', label: 'Centre outward' }, { value: 'diag', label: 'Diagonal (slanted bars)' }]}
                 />
               </Field>
               <Toggle label="Reverse" checked={step.spatial.reverse} onChange={(reverse) => updateStep(step.id, (s) => ({ ...s, spatial: { ...s.spatial!, reverse } }))} />

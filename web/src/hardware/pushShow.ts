@@ -1,9 +1,15 @@
-import { ledmapFile, presetsFile, showCommandLines, jsonLine, type ShowCompileResult } from './wledCompiler';
+import { candyPaletteFile, ledmapFile, presetsFile, usesCustomPalette, showCommandLines, jsonLine, type ShowCompileResult } from './wledCompiler';
 import { setBootPreset, uploadPresets, type BootResult, type WiringPayload } from './bootPreset';
 import { useHardware } from './useHardware';
 import { logActivity } from '../state/activity';
 import { useStudio } from '../state/store';
 import type { SignModel } from '../state/useSignModel';
+import { useCustomPatterns } from '../sim/customPatterns';
+
+/** The project and custom patterns, as stored on the controller's flash next to the show. */
+export function bundleNow(): unknown {
+  return { format: 'led-letter-bundle', version: 1, savedAt: new Date().toISOString(), project: useStudio.getState().project, patterns: useCustomPatterns.getState().specs };
+}
 
 export interface PushOutcome {
   ok: boolean;
@@ -24,9 +30,11 @@ export interface PushOutcome {
  */
 /** What the controller needs to match the sign model: output pins/lengths, the spatial ledmap, and the project itself. */
 export function buildWiring(model: SignModel, show: ShowCompileResult, bundle: unknown): WiringPayload {
+  const choreo = useStudio.getState().project.choreo;
   const outputs = model.map.channels.filter((c) => c.count > 0).map((c) => ({ pin: c.gpio, start: c.start, len: c.count }));
   const first = useStudio.getState().project.choreo.steps.find((s) => s.spatial)?.spatial;
-  return { outputs, ...(show.usesLedmap && first ? { ledmap: ledmapFile(model.map, first.axis, first.reverse) } : {}), bundle };
+  const files = usesCustomPalette(choreo) ? [{ name: '/palette0.json', json: candyPaletteFile() }] : [];
+  return { outputs, ...(show.usesLedmap && first ? { ledmap: ledmapFile(model.map, first.axis, first.reverse) } : {}), ...(files.length ? { files } : {}), bundle };
 }
 
 export async function pushShowToController(show: ShowCompileResult, ip: string | undefined, progress: (s: string) => void = () => {}, wiring?: WiringPayload): Promise<PushOutcome> {

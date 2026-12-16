@@ -139,6 +139,31 @@ export function wordPulse(letters: PlacedLetter[], o: WordPulseOptions): ChoreoS
   return steps;
 }
 
+/**
+ * A swirling candy cane: slanted red and white bars that slide across the whole sign.
+ * One whole-sign segment in diagonal order (ledmap1.json) running WLED's Palette effect on the custom red/white palette.
+ */
+export function candyCane(o: { durationS: number; speed?: number; reverse?: boolean; barSize?: number }): ChoreoStep[] {
+  return [
+    blankStep('Candy_Cane', {
+      durationS: o.durationS,
+      fallback: OFF,
+      spatial: {
+        axis: 'diag',
+        reverse: !!o.reverse,
+        state: segState({
+          col: [[255, 0, 0], [255, 255, 255], [0, 0, 0]],
+          fx: 65, // Palette
+          pal: 255, // custom red/white palette (palette0.json)
+          sx: o.speed ?? 110,
+          ix: o.barSize ?? 150, // bars about 20 LEDs wide
+          opts: { c1: 0, c2: 128, c3: 16, o1: true, o2: false, o3: true },
+        }),
+      },
+    }),
+  ];
+}
+
 export interface SpatialWaveOptions {
   axis: SpatialAxis;
   reverse: boolean;
@@ -155,7 +180,7 @@ export interface SpatialWaveOptions {
  * Needs ledmap1.json on the controller.
  */
 export function spatialWave(o: SpatialWaveOptions): ChoreoStep[] {
-  const label = o.axis === 'x' ? 'Sweep_LR' : o.axis === 'y' ? 'Sweep_Up' : 'Burst';
+  const label = o.axis === 'x' ? 'Sweep_LR' : o.axis === 'y' ? 'Sweep_Up' : o.axis === 'diag' ? 'Sweep_Diag' : 'Burst';
   return [
     blankStep(o.reverse ? `${label}_Rev` : label, {
       durationS: o.durationS,

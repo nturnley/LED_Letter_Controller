@@ -1,6 +1,6 @@
 import type { PixelMap } from '../sign/layout';
 import { spatialOrder } from '../sign/layout';
-import type { Choreography, ChoreoStep, HardwareProfile, SegmentGrouping, SegmentState } from '../types';
+import type { Choreography, ChoreoStep, HardwareProfile, SegmentGrouping, SegmentState, SpatialAxis } from '../types';
 
 /** WLED segment as sent in "seg" arrays. Key order matches WLED's own serialisation. */
 export interface WledSeg {
@@ -18,6 +18,12 @@ export interface WledSeg {
   pal: number;
   rev: boolean;
   mi: boolean;
+  c1?: number;
+  c2?: number;
+  c3?: number;
+  o1?: boolean;
+  o2?: boolean;
+  o3?: boolean;
 }
 
 export interface CompiledRange {
@@ -29,7 +35,7 @@ export interface CompiledRange {
 export interface CompiledStep {
   ranges: CompiledRange[];
   /** Present when the step runs one whole-sign segment in a spatial order (ledmap 1). */
-  spatial?: { axis: 'x' | 'y' | 'radial'; reverse: boolean };
+  spatial?: { axis: SpatialAxis; reverse: boolean };
   warnings: string[];
 }
 
@@ -111,6 +117,7 @@ export function toWledSeg(id: number, r: CompiledRange): WledSeg {
     pal: s.pal,
     rev: s.rev,
     mi: s.mi,
+    ...(s.opts ?? {}),
   };
 }
 
@@ -205,8 +212,30 @@ export function presetsFile(show: ShowCompileResult): Record<string, unknown> {
   return out;
 }
 
+/** WLED's first custom palette (palette0.json) is palette id 255. */
+export const CUSTOM_PALETTE_ID = 255;
+
+/**
+ * palette0.json: four hard-edged red stripes alternating with four white ones across the palette's 0-255 range.
+ * (WLED allows only about 18 gradient points, so the rest of the repeats come from the Palette effect's Size.)
+ */
+export function candyPaletteFile(): { palette: number[] } {
+  const pts: number[] = [];
+  for (let k = 0; k < 8; k++) {
+    const rgb = k % 2 === 0 ? [255, 0, 0] : [255, 255, 255];
+    pts.push(k * 32, ...rgb, k * 32 + 31, ...rgb);
+  }
+  pts[pts.length - 4] = 255;
+  return { palette: pts };
+}
+
+/** True when any step uses the custom palette (so the palette file must be on the controller). */
+export function usesCustomPalette(choreo: Choreography): boolean {
+  return choreo.steps.some((st) => [st.fallback, ...Object.values(st.letters), ...(st.spatial ? [st.spatial.state] : [])].some((s) => s.pal === CUSTOM_PALETTE_ID));
+}
+
 /** ledmap file: map[logical] = physical index. */
-export function ledmapFile(map: PixelMap, axis: 'x' | 'y' | 'radial', reverse: boolean): { map: number[] } {
+export function ledmapFile(map: PixelMap, axis: 'x' | 'y' | 'radial' | 'diag', reverse: boolean): { map: number[] } {
   return { map: spatialOrder(map, axis, reverse) };
 }
 
