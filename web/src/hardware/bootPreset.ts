@@ -49,14 +49,22 @@ export interface PresetUpload {
   reachedBridge: boolean;
   message: string;
   boot?: BootResult;
+  /** What changed on the controller's outputs / ledmap / project file. */
+  wiring?: string;
 }
 
 /** Upload presets.json as one verified file write through the local bridge, then set the boot preset. */
-export async function uploadPresets(ip: string, presets: Record<string, unknown>, boot: number, fetchFn: typeof fetch = fetch): Promise<PresetUpload> {
+export interface WiringPayload {
+  outputs: { pin: number; start: number; len: number }[];
+  ledmap?: { map: number[] };
+  bundle?: unknown;
+}
+
+export async function uploadPresets(ip: string, presets: Record<string, unknown>, boot: number, fetchFn: typeof fetch = fetch, wiring?: WiringPayload): Promise<PresetUpload> {
   if (!isPrivateIp(ip)) return { ok: false, reachedBridge: false, message: 'No Wi-Fi address known yet.' };
-  let j: { result?: { stored: number; verified: boolean; boot?: { bootPreset: number; verified: boolean } }; error?: string };
+  let j: { result?: { stored: number; verified: boolean; boot?: { bootPreset: number; verified: boolean }; wiring?: { outputs: string; ledmap: string | null; project: string | null } }; error?: string };
   try {
-    const r = await fetchFn(`http://127.0.0.1:${bridgePort()}/app/push-presets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ip, presets, boot }), signal: AbortSignal.timeout(40000) });
+    const r = await fetchFn(`http://127.0.0.1:${bridgePort()}/app/push-presets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ip, presets, boot, wiring }), signal: AbortSignal.timeout(40000) });
     j = await r.json();
   } catch {
     return { ok: false, reachedBridge: false, message: 'The local bridge is not running.' };
@@ -67,6 +75,7 @@ export async function uploadPresets(ip: string, presets: Record<string, unknown>
       ok: !!b?.verified,
       reachedBridge: true,
       message: `${j.result.stored} presets stored and read back from the controller.`,
+      wiring: j.result.wiring ? [`outputs ${j.result.wiring.outputs}`, j.result.wiring.ledmap && `ledmap ${j.result.wiring.ledmap}`, j.result.wiring.project && `project saved (${j.result.wiring.project})`].filter(Boolean).join('; ') : undefined,
       boot: b?.verified ? { ok: true, via: 'bridge', message: `Boot preset ${b.bootPreset} saved on the controller and read back.` } : { ok: false, via: 'bridge', message: 'Presets stored, but the boot preset could not be confirmed.' },
     };
   }

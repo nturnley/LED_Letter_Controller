@@ -1,6 +1,8 @@
-import { presetsFile, showCommandLines, jsonLine, type ShowCompileResult } from './wledCompiler';
-import { setBootPreset, uploadPresets, type BootResult } from './bootPreset';
+import { ledmapFile, presetsFile, showCommandLines, jsonLine, type ShowCompileResult } from './wledCompiler';
+import { setBootPreset, uploadPresets, type BootResult, type WiringPayload } from './bootPreset';
 import { useHardware } from './useHardware';
+import { useStudio } from '../state/store';
+import type { SignModel } from '../state/useSignModel';
 
 export interface PushOutcome {
   ok: boolean;
@@ -9,6 +11,8 @@ export interface PushOutcome {
   method: 'wifi-file' | 'usb';
   stored: string;
   boot: BootResult;
+  /** What was written to the controller's outputs, ledmap and project file (only possible through the bridge). */
+  wiring: string;
 }
 
 /**
@@ -17,14 +21,21 @@ export interface PushOutcome {
  * 2. Otherwise: send every preset over USB (small pieces, with pauses), then try to set the boot preset.
  * `progress` is called with a human sentence for each stage.
  */
-export async function pushShowToController(show: ShowCompileResult, ip: string | undefined, progress: (s: string) => void = () => {}): Promise<PushOutcome> {
+/** What the controller needs to match the sign model: output pins/lengths, the spatial ledmap, and the project itself. */
+export function buildWiring(model: SignModel, show: ShowCompileResult, bundle: unknown): WiringPayload {
+  const outputs = model.map.channels.filter((c) => c.count > 0).map((c) => ({ pin: c.gpio, start: c.start, len: c.count }));
+  const first = useStudio.getState().project.choreo.steps.find((s) => s.spatial)?.spatial;
+  return { outputs, ...(show.usesLedmap && first ? { ledmap: ledmapFile(model.map, first.axis, first.reverse) } : {}), bundle };
+}
+
+export async function pushShowToController(show: ShowCompileResult, ip: string | undefined, progress: (s: string) => void = () => {}, wiring?: WiringPayload): Promise<PushOutcome> {
   const hw = useHardware.getState();
   const noBoot: BootResult = { ok: false, via: 'none', message: 'Not attempted.' };
   if (ip) {
     progress('Writing every preset to the controller over Wi-Fi…');
-    const up = await uploadPresets(ip, presetsFile(show) as Record<string, unknown>, show.playlist.id);
+    const up = await uploadPresets(ip, presetsFile(show) as Record<string, unknown>, show.playlist.id, fetch, wiring);
     if (up.reachedBridge) {
-      return { ok: up.ok, saved: !!up.boot, method: 'wifi-file', stored: up.message, boot: up.boot ?? noBoot };
+      return { ok: up.ok, saved: !!up.boot, method: 'wifi-file', stored: up.message, boot: up.boot ?? noBoot, wiring: up.wiring ?? (up.ok ? 'Not changed.' : 'Not applied.') };
     }
   }
   progress(`Sending ${show.presets.length + 1} presets over USB…`);
@@ -34,5 +45,5 @@ export async function pushShowToController(show: ShowCompileResult, ip: string |
   if (!ok) throw new Error(useHardware.getState().error ?? 'The USB push did not finish');
   progress('Setting the show to start at power-up…');
   const boot = ip ? await setBootPreset(ip, show.playlist.id) : { ok: false, via: 'none' as const, message: 'No Wi-Fi address known yet. Set up Wi-Fi first.' };
-  return { ok: boot.ok, saved: true, method: 'usb', stored: 'Sent over USB. Not verified (verification needs the bridge or a Wi-Fi connection).', boot };
+  return { ok: boot.ok, saved: true, method: 'usb', stored: 'Sent over USB. Not verified (verification needs the bridge or a Wi-Fi connection).', boot, wiring: 'NOT applied: the output layout and wiring can only be sent through the local bridge. Start it and push again.' };
 }

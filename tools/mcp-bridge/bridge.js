@@ -152,7 +152,7 @@ async function deviceOp(params, call) {
     }
   }
   if (action === 'set_boot') return setBootPreset(ip, Number(params.ps));
-  if (action === 'push_presets') return pushPresets(ip, params.presets, params.boot);
+  if (action === 'push_presets') return pushPresets(ip, params.presets, params.boot, fetch, params.wiring);
   if (action === 'files') {
     return (await fetch(`${base}/edit?list=/`, { signal: AbortSignal.timeout(5000) })).json();
   }
@@ -189,13 +189,88 @@ export async function setBootPreset(ip, ps, fetchFn = fetch) {
   return { bootPreset: ps, was: before.def?.ps ?? 0, presetName: presets[String(ps)].n ?? null, verified: true };
 }
 
+/**
+ * Make the controller's own LED outputs match the sign model (which pin drives how many LEDs, and where each output starts),
+ * and store the spatial ledmap and the project on its flash. Each output keeps its other settings (colour order, LED type,
+ * current limit). Backs up cfg.json first, then reads every change back.
+ */
+export async function applyWiring(ip, w, fetchFn = fetch) {
+  if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
+  if (!w || typeof w !== 'object') throw new Error('wiring must be an object');
+  const base = `http://${ip}`;
+  const out = { outputs: 'unchanged', ledmap: null, project: null };
+  const getJson = async (file) => {
+    const r = await fetchFn(`${base}/${file}`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
+    return r.json();
+  };
+  const putFile = async (name, text) => {
+    const form = new FormData();
+    form.append('data', new Blob([text], { type: 'application/json' }), name);
+    const up = await fetchFn(`${base}/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(20000) });
+    if (!up.ok) throw new Error(`${name}: upload failed, HTTP ${up.status}`);
+    const back = await (await fetchFn(`${base}${name}`, { signal: AbortSignal.timeout(8000) })).text();
+    if (back !== text) throw new Error(`${name}: the controller stored a different file than was sent`);
+  };
+  if (w.outputs !== undefined) {
+    const want = w.outputs;
+    if (!Array.isArray(want) || !want.length || want.length > 8) throw new Error('outputs must list 1 to 8 outputs');
+    let at = 0;
+    for (const o of want) {
+      if (!Number.isInteger(o?.pin) || o.pin < 0 || o.pin > 48 || !Number.isInteger(o.len) || o.len < 1 || o.len > 2000 || o.start !== at) throw new Error('each output needs a pin, a length of 1 to 2000 and a start that follows the previous output');
+      at += o.len;
+    }
+    if (at > 4000) throw new Error('more than 4000 LEDs in total');
+    const cfg = await getJson('json/cfg');
+    const have = cfg.hw?.led?.ins ?? [];
+    const same = have.length === want.length && want.every((o, i) => have[i].pin?.[0] === o.pin && have[i].start === o.start && have[i].len === o.len);
+    if (!same) {
+      mkdirSync(join(BACKUP_DIR, 'wiring'), { recursive: true, mode: 0o700 });
+      writeFileSync(join(BACKUP_DIR, 'wiring', `cfg-${Date.now()}.json`), JSON.stringify(cfg), { mode: 0o600 });
+      const lowest = Math.min(...have.map((h) => (Number.isFinite(h.maxpwr) ? h.maxpwr : Infinity)), Infinity);
+      // An output that did not exist before copies the first one's type and colour order but gets the most cautious current limit.
+      const ins = want.map((o) => {
+        const known = have.find((h) => h.pin?.[0] === o.pin);
+        const t = known ?? { ...(have[0] ?? { order: 1, rev: false, skip: 0, type: 22, ref: false, rgbwm: 0, freq: 0 }), ...(Number.isFinite(lowest) ? { maxpwr: lowest } : {}) };
+        return { ...t, start: o.start, len: o.len, pin: [o.pin] };
+      });
+      const r = await fetchFn(`${base}/json/cfg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hw: { led: { total: at, ins } } }), signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error(`output settings write failed: HTTP ${r.status}`);
+      let ok = false;
+      for (let i = 0; i < 24 && !ok; i++) {
+        await new Promise((r2) => setTimeout(r2, 500));
+        try {
+          const now = (await getJson('json/cfg')).hw?.led?.ins ?? [];
+          ok = now.length === want.length && want.every((o, k) => now[k].pin?.[0] === o.pin && now[k].start === o.start && now[k].len === o.len);
+        } catch { /* controller is applying the change */ }
+      }
+      if (!ok) throw new Error('the controller did not report the new output layout after the write');
+      out.outputs = `changed: ${have.map((h) => h.len).join('/')} -> ${want.map((o) => o.len).join('/')} LEDs`;
+    }
+  }
+  if (w.ledmap) {
+    const m = w.ledmap.map;
+    if (!Array.isArray(m) || !m.length || m.length > 4000 || m.some((v) => !Number.isInteger(v) || v < 0)) throw new Error('ledmap must be a list of pixel numbers');
+    await putFile('/ledmap1.json', JSON.stringify({ map: m }));
+    out.ledmap = `${m.length} pixels`;
+  }
+  if (w.bundle) {
+    const text = JSON.stringify(w.bundle);
+    if (text.length > 200000) throw new Error('the project is too large to store on the controller');
+    await putFile('/led-letter-project.json', text);
+    out.project = `${text.length} bytes`;
+  }
+  return { ...out, verified: true };
+}
+
 /** Upload the whole presets.json to the controller in one verified file write (far more reliable than line-by-line over USB). */
-export async function pushPresets(ip, presets, boot, fetchFn = fetch) {
+export async function pushPresets(ip, presets, boot, fetchFn = fetch, wiring) {
   if (!isPrivate(ip)) throw new Error("need the controller's LAN IP");
   if (!presets || typeof presets !== 'object' || Array.isArray(presets)) throw new Error('presets must be an object keyed by preset id');
   const ids = Object.keys(presets).filter((k) => k !== '0');
   if (!ids.length || ids.length > 250 || ids.some((k) => !/^\d{1,3}$/.test(k) || Number(k) < 1 || Number(k) > 250)) throw new Error('presets must have ids 1 to 250');
   const base = `http://${ip}`;
+  const wired = wiring ? await applyWiring(ip, wiring, fetchFn) : undefined;
   const body = JSON.stringify(presets);
   if (body.length > 250000) throw new Error('presets.json is too large for the controller');
   // Keep the previous one next to the other backups.
@@ -211,7 +286,7 @@ export async function pushPresets(ip, presets, boot, fetchFn = fetch) {
   const back = await (await fetchFn(`${base}/presets.json`, { signal: AbortSignal.timeout(8000) })).json();
   const missing = ids.filter((k) => !back[k]);
   if (missing.length) throw new Error(`stored, but these presets are missing on read-back: ${missing.join(', ')}`);
-  const out = { stored: ids.length, missing: [], verified: true };
+  const out = { stored: ids.length, missing: [], verified: true, ...(wired ? { wiring: wired } : {}) };
   if (boot) {
     await fetchFn(`${base}/json/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ps: Number(boot) }), signal: AbortSignal.timeout(8000) });
     out.boot = await setBootPreset(ip, Number(boot), fetchFn);
@@ -254,12 +329,12 @@ async function serve() {
       if (req.method !== 'POST') { res.writeHead(405, cors); return res.end(); }
       let raw = '';
       const big = req.url === '/app/push-presets';
-      req.on('data', (c) => { raw += c; if (raw.length > (big ? 300000 : 2000)) req.destroy(); });
+      req.on('data', (c) => { raw += c; if (raw.length > (big ? 700000 : 2000)) req.destroy(); });
       req.on('end', async () => {
         let out;
         try {
           const b = JSON.parse(raw);
-          out = { code: 200, body: { result: big ? await pushPresets(String(b.ip), b.presets, b.boot) : await setBootPreset(String(b.ip), Number(b.ps)) } };
+          out = { code: 200, body: { result: big ? await pushPresets(String(b.ip), b.presets, b.boot, fetch, b.wiring) : await setBootPreset(String(b.ip), Number(b.ps)) } };
         } catch (e) {
           out = { code: 200, body: { error: e instanceof Error ? e.message : String(e) } };
         }

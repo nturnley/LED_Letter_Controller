@@ -17,6 +17,7 @@ const files = new Map([['/cfg.json', JSON.stringify({ id: { name: 'fake' }, nw: 
 let corrupt = false;
 let cfgDef = { ps: 0, on: true };
 let rejectCfg = false;
+let ledIns = [{ start: 0, len: 208, pin: [16], order: 1, type: 22, maxpwr: 2500 }, { start: 208, len: 208, pin: [12], order: 1, type: 22, maxpwr: 850 }];
 let bootAt = Date.now() - 50000;
 let noWifi = false;
 let comesBack = true;
@@ -25,10 +26,10 @@ const wled = http.createServer((req, res) => {
   if (url.pathname === '/json/cfg' && req.method === 'POST') {
     let b = '';
     req.on('data', (c) => (b += c));
-    req.on('end', () => { if (!rejectCfg) cfgDef = { ...cfgDef, ...JSON.parse(b).def }; res.statusCode = rejectCfg ? 500 : 200; res.end('{"success":true}'); });
+    req.on('end', () => { if (!rejectCfg) { const j = JSON.parse(b); if (j.def) cfgDef = { ...cfgDef, ...j.def }; if (j.hw?.led?.ins) ledIns = j.hw.led.ins; } res.statusCode = rejectCfg ? 500 : 200; res.end('{"success":true}'); });
     return;
   }
-  if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ def: cfgDef, nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
+  if (url.pathname === '/json/cfg') return res.end(JSON.stringify({ def: cfgDef, hw: { led: { ins: ledIns } }, nw: { ins: noWifi ? [] : [{ ssid: 'Resnet' }] } }));
   if (url.pathname === '/json/info') {
     if (!comesBack && Date.now() - bootAt < 1e9 && globalThis.__rebooted) { res.statusCode = 503; return res.end('down'); }
     return res.end(JSON.stringify({ uptime: Math.floor((Date.now() - bootAt) / 1000), wifi: { bssid: 'AA' } }));
@@ -151,6 +152,18 @@ try {
   r = await call('device', { action: 'push_presets', presets: show });
   check('push_presets detects a corrupted upload', !!r.error, r.error ?? '');
   corrupt = false;
+  const wiring = { outputs: [{ pin: 16, start: 0, len: 174 }, { pin: 12, start: 174, len: 112 }, { pin: 4, start: 286, len: 130 }], ledmap: { map: [2, 1, 0] }, bundle: { format: 'led-letter-bundle', version: 1, project: { a: 1 }, patterns: [] } };
+  r = await call('device', { action: 'push_presets', presets: show, wiring });
+  check('wiring: output lengths and starts are rewritten and read back', r.result?.wiring?.verified === true && ledIns.map((o) => `${o.pin[0]}:${o.start}+${o.len}`).join(',') === '16:0+174,12:174+112,4:286+130', JSON.stringify(ledIns));
+  check('wiring: each output keeps its own current limit and colour order', ledIns[0].maxpwr === 2500 && ledIns[1].maxpwr === 850 && ledIns[2].maxpwr === 850 && ledIns[0].order === 1 && ledIns[2].order === 1, JSON.stringify(ledIns));
+  check('wiring: ledmap1.json and the project are stored and verified', files.get('/ledmap1.json') === '{"map":[2,1,0]}' && JSON.parse(files.get('/led-letter-project.json')).project.a === 1 && !!r.result.wiring.ledmap && !!r.result.wiring.project);
+  check('wiring: the old cfg was backed up first', readdirSync(join(home, '.led-letter-backups', 'wiring')).length >= 1);
+  r = await call('device', { action: 'push_presets', presets: show, wiring });
+  check('wiring: pushing the same layout again changes nothing', r.result?.wiring?.outputs === 'unchanged', JSON.stringify(r.result?.wiring));
+  r = await call('device', { action: 'push_presets', presets: show, wiring: { outputs: [{ pin: 16, start: 5, len: 10 }] } });
+  check('wiring: a layout with a gap is refused', /follows the previous output/.test(r.error ?? ''), r.error ?? '');
+  r = await call('device', { action: 'push_presets', presets: show, wiring: { outputs: [{ pin: 16, start: 0, len: 5000 }] } });
+  check('wiring: an absurd length is refused', !!r.error, r.error ?? '');
   r = await call('device', { action: 'backup', ip: '8.8.8.8' });
   check('a public IP is refused', /LAN IP/.test(r.error ?? ''), r.error ?? '');
   r = await call('device', { action: 'wipe' });
