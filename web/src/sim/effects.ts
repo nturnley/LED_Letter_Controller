@@ -17,6 +17,7 @@ export const EFFECTS: { id: number; name: string }[] = [
   { id: 23, name: 'Strobe' },
   { id: 28, name: 'Chase' },
   { id: 45, name: 'Fire Flicker' },
+  { id: 65, name: 'Palette' },
 ];
 
 export const PALETTES: { id: number; name: string }[] = [
@@ -32,6 +33,7 @@ export const PALETTES: { id: number; name: string }[] = [
   { id: 10, name: 'Forest' },
   { id: 11, name: 'Rainbow' },
   { id: 13, name: 'Sunset' },
+  { id: 255, name: 'Candy cane (custom red/white)' },
 ];
 
 const GRADIENTS: Record<number, Vec3[]> = {
@@ -77,6 +79,11 @@ export function paletteColor(s: SegmentState, u: number, rainbowDefault: boolean
     }
     case 11:
       return wheel(u * 256);
+    case 255: {
+      // The custom candy palette: 8 flat stripes alternating red and white (see candyPaletteFile).
+      const k = Math.floor((((u % 1) + 1) % 1) * 8);
+      return k % 2 === 0 ? [255, 0, 0] : [255, 255, 255];
+    }
     default: {
       const g = GRADIENTS[s.pal];
       return g ? sampleGradient(g, u) : wheel(u * 256);
@@ -165,6 +172,29 @@ export const EFFECT_FNS: Record<number, EffectFn> = {
     const k = 1 - depth * hash01(i, bucket);
     return [s.col[0][0] * k, s.col[0][1] * k, s.col[0][2] * k];
   },
+};
+
+/**
+ * Palette effect (id 65) on a 540-pixel segment, measured on the real controller: how many pixels one run of the palette
+ * covers for each Size slider value. Interpolated in log space.
+ */
+const PALETTE_SPAN: [number, number][] = [[0, 2000], [112, 440], [150, 168], [180, 96], [255, 40]];
+function paletteSpanPx(ix: number): number {
+  const x = Math.min(Math.max(ix, 0), 255);
+  for (let k = 1; k < PALETTE_SPAN.length; k++) {
+    const [x1, p1] = PALETTE_SPAN[k]!;
+    const [x0, p0] = PALETTE_SPAN[k - 1]!;
+    if (x <= x1) return Math.exp(Math.log(p0) + ((Math.log(p1) - Math.log(p0)) * (x - x0)) / (x1 - x0));
+  }
+  return 40;
+}
+
+/** Palette effect: the palette slides toward higher pixel numbers; about 11 px/s at speed 60 and 48 px/s at 110 (540 px). */
+EFFECT_FNS[65] = (i, len, t, s) => {
+  const scale = len / 540;
+  const span = Math.max(2, paletteSpanPx(s.ix) * scale);
+  const slide = s.opts?.o1 === false ? 0 : Math.max(0, 0.74 * (s.sx - 45)) * scale * (t / 1000);
+  return paletteColor(s, (i - slide) / span, false);
 };
 
 export function effectName(fx: number): string {

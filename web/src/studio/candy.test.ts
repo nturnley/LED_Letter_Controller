@@ -4,6 +4,7 @@ import { candyPaletteFile, compileShow, ledmapFile, presetsFile, usesCustomPalet
 import { spatialOrder } from '../sign/layout';
 import { buildSign, fakeManifest, realManifest } from '../test/fixtures';
 import type { Choreography } from '../types';
+import { renderSegment } from '../sim/effects';
 import { candyCane } from './macros';
 
 const choreo = (steps: Choreography['steps']): Choreography => ({ steps, grouping: 'letter', firstPresetId: 1, playlistId: 100, playlistName: 'Main_Show', repeat: 0 });
@@ -64,5 +65,36 @@ describe('diagonal ledmap', () => {
   it('is different from the plain left-to-right order on real letters (the bars are slanted)', () => {
     const real = buildSign(['MERRY CHRISTMAS'], realManifest).map;
     expect(spatialOrder(real, 'diag', false)).not.toEqual(spatialOrder(real, 'x', false));
+  });
+});
+
+describe('candy cane preview', () => {
+  const step = candyCane({ durationS: 20 })[0]!;
+  const state = step.spatial!.state;
+  const render = (n: number, t: number) => {
+    const frame = new Uint8Array(n * 3);
+    renderSegment(frame, Array.from({ length: n }, (_, i) => i), state, t, 255);
+    return frame;
+  };
+  const klass = (f: Uint8Array, i: number) => (f[i * 3] === 255 && f[i * 3 + 1] === 0 ? 'R' : f[i * 3] === 255 && f[i * 3 + 1] === 255 ? 'W' : '.');
+  it('draws both red and white bars, not solid red', () => {
+    const f = render(540, 0);
+    const seen = new Set(Array.from({ length: 540 }, (_, i) => klass(f, i)));
+    expect(seen.has('R') && seen.has('W')).toBe(true);
+  });
+  it('bars are about 21 pixels wide, as on the real controller (Size 150)', () => {
+    const f = render(540, 0);
+    const runs: number[] = [];
+    let c = klass(f, 0), n = 0;
+    for (let i = 0; i < 540; i++) { const k = klass(f, i); if (k === c) n++; else { runs.push(n); c = k; n = 1; } }
+    const mid = runs.slice(1, -1);
+    const avg = mid.reduce((a, b) => a + b, 0) / mid.length;
+    expect(avg).toBeGreaterThan(17);
+    expect(avg).toBeLessThan(26);
+  });
+  it('the bars slide over time and scale with the segment length', () => {
+    expect(Buffer.from(render(540, 0)).equals(Buffer.from(render(540, 500)))).toBe(false);
+    const half = render(270, 0);
+    expect(new Set(Array.from({ length: 270 }, (_, i) => klass(half, i))).size).toBeGreaterThan(1);
   });
 });
