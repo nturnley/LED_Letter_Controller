@@ -1,3 +1,4 @@
+import { PushShowButton } from '../studio/PushShowButton';
 import { GripVertical, Shuffle } from 'lucide-react';
 import { useState } from 'react';
 import { COLOR_ORDERS } from '../hardware/profiles';
@@ -148,6 +149,7 @@ export function WiringPanel({ model }: { model: SignModel }) {
           Total {map.total} px · {(map.total * profile.ampsPerPixel).toFixed(1)} A max at 12 V. Click a letter in 3D to calibrate it.
         </p>
       </Section>
+      <PushShowButton model={model} variant="wiring" />
     </div>
   );
 }

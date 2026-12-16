@@ -102,6 +102,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('big Push show button is at the bottom of the Studio tab and disabled without a controller', await btn.isDisabled());
     const bb = await btn.boundingBox();
     check('the button is large', bb.height >= 44 && bb.width >= 200, `${bb.width}x${bb.height}`);
+    await call('set_tab', { tab: 'wiring' });
+    const wb = page.getByRole('button', { name: 'Push wiring to controller' });
+    await wb.waitFor({ timeout: 4000 });
+    check('the Wiring tab has a Push wiring button, disabled without a controller', await wb.isDisabled());
+    await call('set_tab', { tab: 'studio' });
     r = await call('push_and_boot');
     check('push without a connected controller fails clearly instead of hanging', !!r.error, r.error ?? '');
 

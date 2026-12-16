@@ -12,7 +12,7 @@ import type { SignModel } from '../state/useSignModel';
 type Step = { text: string; state: 'wait' | 'run' | 'ok' | 'fail' };
 
 /** One big button: save the whole show into the controller's memory and make it start on every power-up. */
-export function PushShowButton({ model }: { model: SignModel }) {
+export function PushShowButton({ model, variant = 'show' }: { model: SignModel; variant?: 'show' | 'wiring' }) {
   const hw = useHardware();
   const choreo = useStudio((s) => s.project.choreo);
   const remembered = useControllerLink((c) => c.remembered);
@@ -53,10 +53,10 @@ export function PushShowButton({ model }: { model: SignModel }) {
         onClick={() => void run()}
         className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-4 text-base font-semibold text-white shadow hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
       >
-        {busy ? <Loader2 size={20} className="animate-spin" /> : <Send size={20} />} Push show to controller
+        {busy ? <Loader2 size={20} className="animate-spin" /> : <Send size={20} />} {variant === 'wiring' ? 'Push wiring to controller' : 'Push show to controller'}
       </button>
       <p className="mt-1 text-center text-[11px] text-zinc-400">
-        {!hw.connected ? 'Connect the controller over USB (Hardware tab) first.' : 'Saves this show to the controller so it plays again after you unplug and re-plug it.'}
+        {!hw.connected ? 'Connect the controller over USB (Hardware tab) first.' : variant === 'wiring' ? 'Sends the output layout, LED counts and this project to the controller. The show is re-saved with it, because its segments follow the wiring.' : 'Saves this show to the controller so it plays again after you unplug and re-plug it.'}
       </p>
       {hw.progress && hw.busy && <div className="mt-1 h-1.5 overflow-hidden rounded bg-zinc-800"><div className="h-full bg-sky-500 transition-all" style={{ width: `${(hw.progress.done / Math.max(hw.progress.total, 1)) * 100}%` }} /></div>}
       {steps.length > 0 && (
